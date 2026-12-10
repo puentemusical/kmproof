@@ -804,18 +804,19 @@ fn register_with_visit(visit: Datum, lovelace: Int) -> Bool {
   )
 }
 
+// The visit holds the full value, so only the datum's `amount` is wrong (R8):
+// a later Approve would read the lower amount.
 test t8_visit_amount_below_km_times_rate_fails() fail {
-  let amount = fixtures.visit_a_amount - 1
   register_with_visit(
     visit_with(
       fixtures.funder,
       fixtures.verifier_a,
       fixtures.school_a_km,
-      amount,
+      fixtures.visit_a_amount - 1,
       fixtures.deposit,
       fixtures.deadline,
     ),
-    amount + fixtures.deposit,
+    fixtures.visit_a_amount + fixtures.deposit,
   )
 }
 
