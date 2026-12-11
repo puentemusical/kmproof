@@ -34,7 +34,13 @@ test-integration:
     @just -f devnet/Justfile test
 
 # --- Aggregate tasks ---
-build: build-on-chain build-off-chain
+# Fail if the committed root .env gives a secret a value. Secrets belong in
+# off-chain/.env.local (gitignored) or in exported environment variables; see
+# README.md, "Secrets". Prints the key names only, never the values.
+check-secrets:
+    @if [ -f .env ] && grep -Eq '^[[:space:]]*(export[[:space:]]+)?(DEMETER_API_KEY|MNEMONIC)[[:space:]]*=[[:space:]]*[^[:space:]#]' .env; then echo '{{BOLD + RED}}✗ The root .env sets DEMETER_API_KEY or MNEMONIC. It is committed: move them to off-chain/.env.local (see README.md, "Secrets").{{NORMAL}}'; exit 1; fi
+
+build: check-secrets build-on-chain build-off-chain
     @echo '{{BOLD + GREEN}}✓ Build complete{{NORMAL}}'
 
 # Build the blueprint first (consumers read ../blueprint/plutus.json), then run
