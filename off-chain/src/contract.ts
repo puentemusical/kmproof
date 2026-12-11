@@ -1,40 +1,56 @@
 import {
   applyParamsToScript,
-  builtinByteString,
-  BuiltinByteString,
-  BuiltTx,
-  deserializeDatum,
-  IFetcher,
-  Integer,
-  ISubmitter,
-  List,
-  mConStr0,
-  mConStr1,
-  mint,
-  NetworkInput,
+  type BuiltTx,
+  deserializeAddress,
+  guard,
+  type IFetcher,
+  type ISubmitter,
+  minCoin,
+  type NetworkInput,
   output,
-  outputReference,
+  type OutputPart,
+  type Protocol,
+  pubKeyAddress,
   referenceInput,
   resolveScriptHash,
+  serializeAddressObj,
   spend,
-  stringToHex,
+  toUtxo,
   TxBuilder,
-  TxWallet,
-  UTxO,
+  type TxPart,
+  type TxWallet,
+  type Utxo,
+  type UtxoInput,
+  type UTxO,
+  validity,
 } from "@meshsdk/core";
 
 import { bundledBlueprint } from "./blueprint.generated.js";
+import {
+  type AllowanceDatum,
+  datumFromCbor,
+  datumToCbor,
+  type Destination,
+  type KmProofDatum,
+  redeemerToCbor,
+  type VisitDatum,
+} from "./datum.js";
 
-// Core, framework-agnostic bindings for the GiftCard contract, gated by the
-// contracts-library Settings protocol (beta). This module has no Node-only
-// dependencies (no `fs`), so it is safe to import in a browser frontend as well
-// as a backend. The on-chain blueprint is bundled in at build time from
-// ../blueprint/plutus.json (see scripts/bundle-blueprint.mjs), so the contract
-// always knows its validators — consumers never supply them.
+// Off-chain bindings for the `kmproof` spending validator: verifiable
+// field-work reimbursements (spec/kmproof.md). A funder locks an Allowance for
+// a worker; the worker registers visits, each split off as a Visit UTxO; the
+// destination's verifier approves (the worker is paid) or rejects (the amount
+// returns to the funder); after the deadline the funder reclaims what is left.
 //
-// The `redeem` validator reads the Settings UTxO (a reference input) and
-// refuses to release a gift card while `pause_protocol` is true. Which Settings
-// instance it reads is fixed by its parameters (`SettingsRef`).
+// Every builder below returns a built, UNSIGNED transaction (`BuiltTx`): call
+// `await built.sign()` (the wallet signs) and `await built.submit()`, or hand
+// `built.tx` to your own signer. Builders check the spec's rules before
+// building, so a mistake fails here with a message rather than as a script
+// error. The validator is the authority: these checks only fail early.
+//
+// No Node-only dependencies (no `fs`): safe in a browser frontend as well as a
+// backend. The blueprint is bundled at build time from ../blueprint/plutus.json
+// (scripts/bundle-blueprint.mjs).
 
 /** Plutus language version the on-chain validators are compiled to. */
 export const LANGUAGE_VERSION = "V3" as const;
@@ -49,23 +65,9 @@ export type Blueprint = {
   [key: string]: unknown;
 };
 
-/** The two compiled validators the GiftCard flow needs. */
-export type GiftCardValidators = {
-  /** Compiled code of the `gift_card` minting policy. */
-  giftCard: string;
-  /** Compiled code of the `redeem` spending validator. */
-  redeem: string;
-};
-
-/** A reference to the seed UTxO that parameterises a gift card. */
-export type SeedUtxo = {
-  txHash: string;
-  outputIndex: number;
-};
-
 /**
- * The Settings instance the gift cards are gated by: the settings NFT
- * (policy id + hex token name) and the address of the UTxO holding it. See
+ * The Settings instance that can pause the protocol: the settings NFT (policy
+ * id + hex token name) and the address of the UTxO holding it. See
  * `settingsRefFor` in ./settings.ts.
  */
 export type SettingsRef = {
@@ -74,22 +76,8 @@ export type SettingsRef = {
   address: string;
 };
 
-/**
- * The parameterised scripts and derived identifiers for a single gift card.
- * Useful on a frontend to display the policy id / script address without
- * building a transaction.
- */
-export type GiftCardScripts = {
-  giftCardScript: string;
-  policyId: string;
-  redeemScript: string;
-  redeemAddress: string;
-  /** The full asset unit (policy id + hex token name) of the gift-card token. */
-  unit: string;
-};
-
 // Aiken prefixes validator titles with their module name, e.g.
-// "giftcard.gift_card.mint". We match on the "<validator>.<purpose>" suffix so
+// "kmproof.kmproof.spend". We match on the "<validator>.<purpose>" suffix so
 // the lookup is independent of the module (file) name.
 export function findValidator(blueprint: Blueprint, suffix: string): string {
   const validator = blueprint.validators.find(
@@ -104,14 +92,6 @@ export function findValidator(blueprint: Blueprint, suffix: string): string {
   return validator.compiledCode;
 }
 
-/** Pull the gift_card (mint) and redeem (spend) validators out of a blueprint. */
-export function getGiftCardValidators(blueprint: Blueprint): GiftCardValidators {
-  return {
-    giftCard: findValidator(blueprint, "gift_card.mint"),
-    redeem: findValidator(blueprint, "redeem.spend"),
-  };
-}
-
 /** The blueprint inlined at build time, or null if none was bundled. */
 export { bundledBlueprint };
 
@@ -120,11 +100,15 @@ export function hasBundledBlueprint(): boolean {
   return bundledBlueprint !== null;
 }
 
+/** The blueprint title suffix of the `kmproof` spending validator. */
+export const KMPROOF_VALIDATOR = "kmproof.spend";
+
 /**
- * The GiftCard validators bundled at build time. Throws if none was bundled —
- * build the on-chain component and run the off-chain `just build`.
+ * The compiled (unparameterised) `kmproof` validator bundled at build time.
+ * Throws if none was bundled: build the on-chain component, then the
+ * off-chain `just build`.
  */
-export function getBundledValidators(): GiftCardValidators {
+export function getBundledKmProofValidator(): string {
   if (bundledBlueprint === null) {
     throw new Error(
       "No blueprint was bundled into this build. Build the on-chain component " +
@@ -132,7 +116,7 @@ export function getBundledValidators(): GiftCardValidators {
         "off-chain `just build`.",
     );
   }
-  return getGiftCardValidators(bundledBlueprint);
+  return findValidator(bundledBlueprint, KMPROOF_VALIDATOR);
 }
 
 /**
@@ -141,7 +125,10 @@ export function getBundledValidators(): GiftCardValidators {
  * the same provider object: its UTxO reads are cached for 10 s, and a submit
  * clears that cache.
  */
-export type GiftCardProvider = IFetcher & ISubmitter;
+export type KmProofProvider = IFetcher & ISubmitter;
+
+/** The same provider type under the name ./settings.ts and ./giftcard.ts use. */
+export type GiftCardProvider = KmProofProvider;
 
 /** The UTxO holding the settings NFT, or undefined if it isn't on chain. */
 export async function findSettingsUtxo(
@@ -155,194 +142,580 @@ export async function findSettingsUtxo(
   return utxos.find((u) => u.output.plutusData !== undefined);
 }
 
-/**
- * The lovelace and assets to lock in a gift card, by unit (policy id + hex
- * asset name); amounts are bigint, e.g. `{ lovelace: 5_000_000n }`.
- */
-export type GiftValue = { lovelace?: bigint } & Record<string, bigint>;
+// The generated GiftCard example, kept until the CLI and the integration test
+// move to KmProof (plan step 6). See ./giftcard.ts.
+export {
+  GiftCardContract,
+  type GiftCardContractInput,
+  type GiftCardScripts,
+  type GiftCardValidators,
+  type GiftValue,
+  getBundledValidators,
+  getGiftCardValidators,
+  type SeedUtxo,
+} from "./giftcard.js";
 
-export type GiftCardContractInput = {
+// --- Pure rules (no chain access) ---------------------------------------------
+
+/**
+ * How long a transaction stays valid. The spec asks for short ranges; it must
+ * still outlast block production (about 20 s on public networks) plus
+ * submission.
+ */
+export const VALIDITY_WINDOW_MS = 10 * 60_000;
+
+/** A validity range in POSIX ms; `until` is left out only on Reclaim. */
+export type Validity = { from: number; until?: number };
+
+/**
+ * Validity of a RegisterVisit (R5): both bounds finite, `start <= from` and
+ * `until <= deadline`. `now` is the chain's time (its latest block), so `from`
+ * is never ahead of the slot the node checks it against.
+ */
+export function registerValidity(
+  now: number,
+  start: bigint,
+  deadline: bigint,
+  windowMs = VALIDITY_WINDOW_MS,
+): Required<Validity> {
+  if (now < Number(start)) {
+    throw new Error(`The period has not started: it starts at ${iso(start)}`);
+  }
+  return beforeDeadline(now, deadline, windowMs);
+}
+
+/**
+ * Validity of an Approve or a Reject (A3, J2): both bounds finite and
+ * `until <= deadline`.
+ */
+export function beforeDeadlineValidity(
+  now: number,
+  deadline: bigint,
+  windowMs = VALIDITY_WINDOW_MS,
+): Required<Validity> {
+  return beforeDeadline(now, deadline, windowMs);
+}
+
+/**
+ * Validity of a Reclaim (C2): a finite lower bound strictly after the
+ * deadline. The upper bound stays open; Reclaim does not read it.
+ */
+export function reclaimValidity(now: number, deadline: bigint): Validity {
+  if (now <= Number(deadline)) {
+    throw new Error(`Reclaim opens after the deadline (${iso(deadline)})`);
+  }
+  return { from: now };
+}
+
+function beforeDeadline(
+  now: number,
+  deadline: bigint,
+  windowMs: number,
+): Required<Validity> {
+  const until = Math.min(Number(deadline), now + windowMs);
+  if (until <= now) {
+    throw new Error(`The deadline has passed (${iso(deadline)})`);
+  }
+  return { from: now, until };
+}
+
+function iso(ms: bigint): string {
+  return new Date(Number(ms)).toISOString();
+}
+
+/** The outputs a RegisterVisit must produce (R3, R4, R7, R8). */
+export type RegisterPlan = {
+  destination: Destination;
+  /** The continuing allowance: the same datum with `kmAvailable - km`. */
+  allowance: AllowanceDatum;
+  /** Lovelace of the continuing allowance: the input's minus `amount`. */
+  allowanceLovelace: bigint;
+  visit: VisitDatum;
+  /** Lovelace of the visit: `amount + deposit`. */
+  visitLovelace: bigint;
+};
+
+/**
+ * Work out a RegisterVisit from the spent allowance, the lovelace it holds,
+ * the destination, and the worker's deposit. Pure; throws where the validator
+ * would fail.
+ */
+export function planRegisterVisit(
+  allowance: AllowanceDatum,
+  allowanceLovelace: bigint,
+  destinationId: string,
+  deposit: bigint,
+): RegisterPlan {
+  const id = destinationId.toLowerCase();
+  // R3: the first entry with this id, as the validator's `list.find` takes it.
+  const destination = allowance.destinations.find((d) => d.id === id);
+  if (destination === undefined) {
+    throw new Error(`Destination ${destinationId} is not in this allowance`);
+  }
+  const km = destination.kmRoundTrip;
+  if (km <= 0n || allowance.rate <= 0n) {
+    throw new Error("Malformed allowance: km_round_trip and rate must be > 0");
+  }
+  if (km > allowance.kmAvailable) {
+    throw new Error(
+      `Not enough km left: the visit needs ${km}, ${allowance.kmAvailable} are available`,
+    );
+  }
+  if (deposit < 0n) throw new Error("The deposit cannot be negative");
+  const amount = km * allowance.rate;
+  return {
+    destination,
+    allowance: { ...allowance, kmAvailable: allowance.kmAvailable - km },
+    allowanceLovelace: allowanceLovelace - amount,
+    visit: {
+      kind: "Visit",
+      funder: allowance.funder,
+      worker: allowance.worker,
+      destinationId: id,
+      verifier: destination.verifier,
+      km,
+      amount,
+      deposit,
+      deadline: allowance.deadline,
+    },
+    visitLovelace: amount + deposit,
+  };
+}
+
+/** Check the terms of a new allowance (the datum rules in the spec). */
+export function checkAllowanceTerms(datum: AllowanceDatum): void {
+  if (datum.destinations.length === 0) {
+    throw new Error("An allowance needs at least one destination");
+  }
+  const ids = new Set(datum.destinations.map((d) => d.id.toLowerCase()));
+  if (ids.size !== datum.destinations.length) {
+    throw new Error("Destination ids must be unique");
+  }
+  for (const d of datum.destinations) {
+    if (d.kmRoundTrip <= 0n) throw new Error(`Destination ${d.id}: km must be > 0`);
+  }
+  if (datum.rate <= 0n) throw new Error("The rate must be > 0 lovelace per km");
+  if (datum.kmTotal <= 0n) throw new Error("km_total must be > 0");
+  if (datum.kmAvailable < 0n || datum.kmAvailable > datum.kmTotal) {
+    throw new Error("km_available must be between 0 and km_total");
+  }
+  if (datum.start >= datum.deadline) throw new Error("The deadline must be after the start");
+}
+
+// --- The contract ---------------------------------------------------------------
+
+export type KmProofContractInput = {
   /** Reads chain state (UTxOs, protocol parameters, cost models) and submits. */
-  provider: GiftCardProvider;
+  provider: KmProofProvider;
   /**
    * The network transactions are built for: "preview", "preprod", "mainnet",
    * or a devnet's `customNetwork(...)`. Every address is checked against it.
    */
   network: NetworkInput;
-  /** The wallet that pays, gets the change, and signs. */
+  /**
+   * The wallet that pays the fee, gets the change, and signs: the funder's,
+   * the worker's or the verifier's, depending on the transaction.
+   */
   wallet: TxWallet;
-  /** The Settings instance that can pause redemptions. */
+  /** The Settings instance that can pause the protocol. */
   settings: SettingsRef;
 };
 
-export class GiftCardContract {
-  private readonly provider: GiftCardProvider;
+/** What the funder fixes when assigning an allowance. */
+export type AllowanceTerms = {
+  /** The worker's payment key hash. */
+  worker: string;
+  destinations: Destination[];
+  kmTotal: bigint;
+  /** Lovelace per km. */
+  rate: bigint;
+  /** Start and end of the period, POSIX ms. */
+  start: bigint;
+  deadline: bigint;
+};
+
+/** A UTxO at the `kmproof` address, with its datum read. */
+export type KmProofUtxo<D extends KmProofDatum = KmProofDatum> = {
+  utxo: Utxo;
+  datum: D;
+};
+
+/**
+ * Which UTxOs to list, by actor (payment key hash). Given fields must all
+ * match. `verifier` matches a visit's verifier, or any destination's verifier
+ * of an allowance.
+ */
+export type ActorFilter = { funder?: string; worker?: string; verifier?: string };
+
+/** Options every builder takes. */
+export type BuildOptions = {
+  /**
+   * The chain's current time, POSIX ms. Read from the provider's latest block
+   * when left out.
+   */
+  now?: number;
+};
+
+/** Where Approve, Reject and Reclaim pay. */
+export type PayoutOptions = BuildOptions & {
+  /**
+   * The worker's address. Any address whose payment key is the worker's
+   * (with or without a stake credential); defaults to the enterprise address
+   * of the key. Pass the worker's wallet address so the wallet shows it.
+   */
+  workerAddress?: string;
+  /** The funder's address (Reject), on the same terms as `workerAddress`. */
+  funderAddress?: string;
+};
+
+/** Placeholder for the deposit while sizing the visit output (see `deposit`). */
+const DEPOSIT_PLACEHOLDER = 0xffff_ffffn;
+
+export class KmProofContract {
+  private readonly provider: KmProofProvider;
   private readonly wallet: TxWallet;
   private readonly settings: SettingsRef;
   private readonly builder: TxBuilder;
-  private readonly giftCardCompiledCode: string;
-  private readonly redeemCompiledCode: string;
+  /** The validator with the Settings parameters applied (double CBOR). */
+  readonly script: string;
+  /** Hash of `script`: the payment credential of every kmproof UTxO. */
+  readonly scriptHash: string;
+  /** The script's enterprise address, where allowances are locked. */
+  readonly address: string;
 
-  constructor(input: GiftCardContractInput) {
+  constructor(input: KmProofContractInput) {
     this.provider = input.provider;
     this.wallet = input.wallet;
     this.settings = input.settings;
-    // One builder builds every gift-card transaction. It reads protocol
-    // parameters and cost models from the provider, and works out the scripts'
-    // execution units with Mesh's local evaluator.
+    // One builder builds every transaction. It reads protocol parameters and
+    // cost models from the provider, and works out the script's execution
+    // units with Mesh's local evaluator.
     this.builder = new TxBuilder({ network: input.network, provider: input.provider });
-    const validators = getBundledValidators();
-    this.giftCardCompiledCode = validators.giftCard;
-    this.redeemCompiledCode = validators.redeem;
-  }
-
-  /** Apply the (token name, seed UTxO) parameters to the one-shot mint policy. */
-  private giftCardCbor(
-    tokenNameHex: string,
-    utxoTxHash: string,
-    utxoTxId: number,
-  ): string {
-    return applyParamsToScript(
-      this.giftCardCompiledCode,
-      [builtinByteString(tokenNameHex), outputReference(utxoTxHash, utxoTxId)],
-      "JSON",
-    );
-  }
-
-  /**
-   * Apply the (token name, policy id, settings policy, settings token name)
-   * parameters to the redeem spend script.
-   */
-  private redeemCbor(tokenNameHex: string, policyId: string): string {
-    return applyParamsToScript(this.redeemCompiledCode, [
-      tokenNameHex,
-      policyId,
-      this.settings.policyId,
-      this.settings.tokenName,
+    // The two parameters fix which Settings instance can pause the protocol;
+    // a different instance gives a different script, and a different address.
+    this.script = applyParamsToScript(getBundledKmProofValidator(), [
+      input.settings.policyId,
+      input.settings.tokenName,
     ]);
+    this.scriptHash = resolveScriptHash(this.script, LANGUAGE_VERSION);
+    this.address = this.builder.scriptAddress({
+      code: this.script,
+      version: LANGUAGE_VERSION,
+    });
   }
 
+  // --- Transactions -------------------------------------------------------------
+
   /**
-   * Derive the parameterised scripts, policy id, and redeem address for a gift
-   * card seeded by `seedUtxo`. Pure: no wallet or network access, so it is safe
-   * to call from a frontend to preview an address.
+   * Assign allowance (funder). Locks `kmTotal * rate` plus a min-ADA reserve
+   * at the script address, with a fresh `Allowance` datum. The funder is the
+   * wallet's payment key. No script runs, so nothing on chain checks the
+   * datum (spec "Unchecked creation"): the terms are checked here.
    */
-  getScripts(tokenName: string, seedUtxo: SeedUtxo): GiftCardScripts {
-    const tokenNameHex = stringToHex(tokenName);
-    const giftCardScript = this.giftCardCbor(
-      tokenNameHex,
-      seedUtxo.txHash,
-      seedUtxo.outputIndex,
-    );
-    const policyId = resolveScriptHash(giftCardScript, LANGUAGE_VERSION);
-    const redeemScript = this.redeemCbor(tokenNameHex, policyId);
-    return {
-      giftCardScript,
-      policyId,
-      redeemScript,
-      redeemAddress: this.builder.scriptAddress({
-        code: redeemScript,
-        version: LANGUAGE_VERSION,
-      }),
-      unit: policyId + tokenNameHex,
+  assignAllowance = async (terms: AllowanceTerms): Promise<BuiltTx> => {
+    const funder = await this.walletKeyHash();
+    const datum: AllowanceDatum = {
+      kind: "Allowance",
+      funder,
+      worker: terms.worker.toLowerCase(),
+      destinations: terms.destinations.map((d) => ({
+        ...d,
+        id: d.id.toLowerCase(),
+        verifier: d.verifier.toLowerCase(),
+      })),
+      kmTotal: terms.kmTotal,
+      kmAvailable: terms.kmTotal,
+      rate: terms.rate,
+      start: terms.start,
+      deadline: terms.deadline,
     };
-  }
+    checkAllowanceTerms(datum);
 
-  /**
-   * Build a transaction that mints a unique gift-card token and locks
-   * `giftValue` at the redeem script address. Creating works while the
-   * protocol is paused; only redeeming is gated. Returns the built, UNSIGNED
-   * transaction: `await built.sign()` then `await built.submit()` (the wallet
-   * signs), or hand `built.tx` to your own signer.
-   */
-  createGiftCard = async (
-    tokenName: string,
-    giftValue: GiftValue,
-  ): Promise<BuiltTx> => {
-    // The one-shot policy is parameterised by a UTxO the transaction spends,
-    // so the token can never be minted again: take one of the wallet's.
-    const { utxos } = await this.builder.readPayer(this.wallet);
-    const seed = utxos[0];
-    if (seed === undefined) throw new Error("No UTxOs found in wallet");
-    const tokenNameHex = stringToHex(tokenName);
-    const { giftCardScript, redeemAddress, unit } = this.getScripts(tokenName, seed);
-
-    return this.builder.build(
-      [
-        spend.pubKey({ utxo: seed, label: "seed" }),
-        mint.plutus({
-          script: { code: giftCardScript, version: LANGUAGE_VERSION },
-          redeemer: { data: mConStr0([]) },
-          assets: { [tokenNameHex]: 1n },
-        }),
-        output({
-          address: redeemAddress,
-          value: { ...giftValue, [unit]: 1n },
-          // The redeem side re-derives the scripts from this datum.
-          datum: {
-            type: "inline",
-            data: [seed.txHash, seed.outputIndex, tokenNameHex],
-          },
-          label: "giftCard",
-        }),
-      ],
-      { payer: this.wallet },
+    const params = await this.protocolParams();
+    // A Reject pays each visit's `amount` to the funder as its own output, so
+    // every destination's amount must be a valid output on its own.
+    const funderMin = minCoin(
+      output({ address: this.keyAddress(funder), value: {} }),
+      params,
     );
+    for (const d of datum.destinations) {
+      if (d.kmRoundTrip * datum.rate < funderMin) {
+        throw new Error(
+          `Destination ${d.id}: one visit is worth ${d.kmRoundTrip * datum.rate} ` +
+            `lovelace, below the ${funderMin} a payment output needs. Raise the rate.`,
+        );
+      }
+    }
+
+    // The reserve keeps the allowance a valid output when every km is spent.
+    const allowanceOut = (lovelace?: bigint) =>
+      output({
+        address: this.address,
+        value: lovelace === undefined ? {} : { lovelace },
+        datum: { type: "inline", data: { type: "CBOR", content: datumToCbor(datum) } },
+        label: "allowance",
+      });
+    const reserve = minCoin(allowanceOut(), params);
+
+    return this.builder.build([allowanceOut(datum.kmTotal * datum.rate + reserve)], {
+      payer: this.wallet,
+    });
   };
 
   /**
-   * Build a transaction that burns a gift-card token and releases the locked
-   * assets to the wallet. The Settings UTxO is attached as a reference input;
-   * the build fails script evaluation while the protocol is paused.
-   * `giftCardUtxo` is the UTxO sitting at the redeem script address (see
-   * `getGiftCardUtxo`). Returns the built, UNSIGNED transaction, as
-   * `createGiftCard` does.
+   * Register visit (worker). Spends the allowance and splits it into the
+   * continuing allowance (`kmAvailable - km`, `amount` less lovelace) and a
+   * `Visit` holding `amount + deposit`, both at the allowance's own address.
+   * The km and the verifier come from the allowance, never from the worker.
+   * Reads Settings as a reference input: fails while the protocol is paused.
    */
-  redeemGiftCard = async (giftCardUtxo: UTxO): Promise<BuiltTx> => {
-    const settingsUtxo = await findSettingsUtxo(this.provider, this.settings);
-    if (settingsUtxo === undefined) {
+  registerVisit = async (
+    allowanceUtxo: UtxoInput,
+    destinationId: string,
+    options: BuildOptions = {},
+  ): Promise<BuiltTx> => {
+    const { utxo, datum } = this.readOwn(allowanceUtxo, "Allowance");
+    const settingsUtxo = await this.settingsUtxo();
+    const now = options.now ?? (await this.chainNow());
+    const window = registerValidity(now, datum.start, datum.deadline);
+
+    // Size the visit output with a deposit of the same CBOR size as the real
+    // one, then take the min-ADA that output needs as the deposit.
+    const sizing = planRegisterVisit(datum, utxo.value.lovelace, destinationId, DEPOSIT_PLACEHOLDER);
+    const deposit = await this.minLovelace(this.datumOutput(utxo.address, sizing.visit));
+    const plan = planRegisterVisit(datum, utxo.value.lovelace, destinationId, deposit);
+
+    return this.build([
+      this.spendOwn(utxo, { kind: "RegisterVisit", destinationId: plan.visit.destinationId }),
+      referenceInput({ utxo: settingsUtxo, label: "settings" }),
+      // R6: both outputs at the spent input's full address (stake included).
+      this.datumOutput(utxo.address, plan.allowance, plan.allowanceLovelace, "allowance"),
+      this.datumOutput(utxo.address, plan.visit, plan.visitLovelace, "visit"),
+      guard.pubKey({ keyHash: datum.worker, label: "worker" }),
+      validity(window),
+    ]);
+  };
+
+  /**
+   * Approve (verifier). Pays `amount + deposit` to the worker. Reads Settings
+   * as a reference input: fails while the protocol is paused.
+   */
+  approve = async (visitUtxo: UtxoInput, options: PayoutOptions = {}): Promise<BuiltTx> => {
+    const { utxo, datum } = this.readOwn(visitUtxo, "Visit");
+    const settingsUtxo = await this.settingsUtxo();
+    const now = options.now ?? (await this.chainNow());
+    const worker = this.payoutAddress(datum.worker, options.workerAddress, "workerAddress");
+
+    return this.build([
+      this.spendOwn(utxo, { kind: "Approve" }),
+      referenceInput({ utxo: settingsUtxo, label: "settings" }),
+      output({ address: worker, value: { lovelace: datum.amount + datum.deposit }, label: "worker" }),
+      guard.pubKey({ keyHash: datum.verifier, label: "verifier" }),
+      validity(beforeDeadlineValidity(now, datum.deadline)),
+    ]);
+  };
+
+  /**
+   * Reject (verifier). Returns `amount` to the funder and `deposit` to the
+   * worker; one output of both when they are the same key (J3). Never paused:
+   * no Settings reference input.
+   */
+  reject = async (visitUtxo: UtxoInput, options: PayoutOptions = {}): Promise<BuiltTx> => {
+    const { utxo, datum } = this.readOwn(visitUtxo, "Visit");
+    const now = options.now ?? (await this.chainNow());
+    const worker = this.payoutAddress(datum.worker, options.workerAddress, "workerAddress");
+    const payouts =
+      datum.funder === datum.worker
+        ? [output({ address: worker, value: { lovelace: datum.amount + datum.deposit }, label: "worker" })]
+        : [
+            output({
+              address: this.payoutAddress(datum.funder, options.funderAddress, "funderAddress"),
+              value: { lovelace: datum.amount },
+              label: "funder",
+            }),
+            output({ address: worker, value: { lovelace: datum.deposit }, label: "worker" }),
+          ];
+
+    return this.build([
+      this.spendOwn(utxo, { kind: "Reject" }),
+      ...payouts,
+      guard.pubKey({ keyHash: datum.verifier, label: "verifier" }),
+      validity(beforeDeadlineValidity(now, datum.deadline)),
+    ]);
+  };
+
+  /**
+   * Reclaim (funder), after the deadline. An allowance comes back whole; a
+   * visit pays its `deposit` to the worker and the rest comes back. What comes
+   * back is the wallet's change. Never paused: no Settings reference input.
+   */
+  reclaim = async (utxoInput: UtxoInput, options: PayoutOptions = {}): Promise<BuiltTx> => {
+    const { utxo, datum } = this.readOwn(utxoInput);
+    const now = options.now ?? (await this.chainNow());
+    const parts: TxPart[] = [
+      this.spendOwn(utxo, { kind: "Reclaim" }),
+      guard.pubKey({ keyHash: datum.funder, label: "funder" }),
+      validity(reclaimValidity(now, datum.deadline)),
+    ];
+    if (datum.kind === "Visit") {
+      const worker = this.payoutAddress(datum.worker, options.workerAddress, "workerAddress");
+      parts.push(output({ address: worker, value: { lovelace: datum.deposit }, label: "worker" }));
+    }
+    return this.build(parts);
+  };
+
+  // --- Reading the chain --------------------------------------------------------
+
+  /**
+   * The UTxOs at the script address whose datum reads as an Allowance or a
+   * Visit, filtered by actor. UTxOs with a missing or malformed datum are
+   * skipped: anyone can lock anything at a script address.
+   */
+  listUtxos = async (filter: ActorFilter = {}): Promise<KmProofUtxo[]> => {
+    const utxos = await this.provider.fetchAddressUTxOs(this.address);
+    const found: KmProofUtxo[] = [];
+    for (const raw of utxos) {
+      const utxo = toUtxo(raw);
+      const datum = readDatum(utxo);
+      if (datum !== undefined && matchesActor(datum, filter)) found.push({ utxo, datum });
+    }
+    return found;
+  };
+
+  /** The allowances of a funder or a worker (or both, when both are given). */
+  listAllowances = async (
+    filter: Omit<ActorFilter, "verifier"> = {},
+  ): Promise<KmProofUtxo<AllowanceDatum>[]> =>
+    (await this.listUtxos(filter)).filter(
+      (u): u is KmProofUtxo<AllowanceDatum> => u.datum.kind === "Allowance",
+    );
+
+  /** The pending visits of a funder, a worker, or a verifier. */
+  listVisits = async (filter: ActorFilter = {}): Promise<KmProofUtxo<VisitDatum>[]> =>
+    (await this.listUtxos(filter)).filter(
+      (u): u is KmProofUtxo<VisitDatum> => u.datum.kind === "Visit",
+    );
+
+  // --- Helpers ------------------------------------------------------------------
+
+  /** The wallet's payment key hash. */
+  walletKeyHash = async (): Promise<string> => {
+    const { changeAddress } = await this.builder.readPayer(this.wallet);
+    const { pubKeyHash } = deserializeAddress(changeAddress);
+    if (!pubKeyHash) throw new Error("The wallet's address has no payment key");
+    return pubKeyHash;
+  };
+
+  /** The chain's time: its latest block's, POSIX ms. */
+  private async chainNow(): Promise<number> {
+    const block = await this.provider.get("blocks/latest");
+    return Number(block.time) * 1000;
+  }
+
+  private async protocolParams(): Promise<Protocol> {
+    return (await this.builder.chain()).params;
+  }
+
+  /** The min-ADA an output needs, from the protocol's `coinsPerUtxoSize`. */
+  private async minLovelace(part: OutputPart): Promise<bigint> {
+    return minCoin(part, await this.protocolParams());
+  }
+
+  private async settingsUtxo(): Promise<UTxO> {
+    const utxo = await findSettingsUtxo(this.provider, this.settings);
+    if (utxo === undefined) {
       throw new Error(
         `Settings UTxO not found at ${this.settings.address}. ` +
           "Launch the Settings instance first (`just settings-init`).",
       );
     }
+    return utxo;
+  }
 
-    const inlineDatum = deserializeDatum<List>(
-      giftCardUtxo.output.plutusData!,
-    ).list;
-    const paramTxHash = (inlineDatum[0] as BuiltinByteString).bytes;
-    const paramTxId = Number((inlineDatum[1] as Integer).int);
-    const tokenNameHex = (inlineDatum[2] as BuiltinByteString).bytes;
+  /** Read a UTxO at this script with the expected datum variant. */
+  private readOwn(given: UtxoInput): KmProofUtxo;
+  private readOwn<K extends KmProofDatum["kind"]>(
+    given: UtxoInput,
+    kind: K,
+  ): KmProofUtxo<Extract<KmProofDatum, { kind: K }>>;
+  private readOwn(given: UtxoInput, kind?: KmProofDatum["kind"]): KmProofUtxo {
+    const utxo = toUtxo(given);
+    if (deserializeAddress(utxo.address).scriptHash !== this.scriptHash) {
+      throw new Error(`${utxo.txHash}#${utxo.outputIndex} is not at the kmproof script`);
+    }
+    const datum = readDatum(utxo);
+    if (datum === undefined) {
+      throw new Error(`${utxo.txHash}#${utxo.outputIndex} has no readable kmproof datum`);
+    }
+    if (kind !== undefined && datum.kind !== kind) {
+      throw new Error(`${utxo.txHash}#${utxo.outputIndex} holds a ${datum.kind}, not a ${kind}`);
+    }
+    return { utxo, datum };
+  }
 
-    const giftCardScript = this.giftCardCbor(tokenNameHex, paramTxHash, paramTxId);
-    const policyId = resolveScriptHash(giftCardScript, LANGUAGE_VERSION);
-    const redeemScript = this.redeemCbor(tokenNameHex, policyId);
+  private spendOwn(utxo: Utxo, redeemer: Parameters<typeof redeemerToCbor>[0]): TxPart {
+    return spend.plutus({
+      utxo,
+      script: { code: this.script, version: LANGUAGE_VERSION },
+      redeemer: { data: { type: "CBOR", content: redeemerToCbor(redeemer) } },
+      datum: "inline",
+      label: redeemer.kind,
+    });
+  }
 
-    return this.builder.build(
-      [
-        spend.plutus({
-          utxo: giftCardUtxo,
-          script: { code: redeemScript, version: LANGUAGE_VERSION },
-          redeemer: { data: "" },
-          label: "giftCard",
-        }),
-        mint.plutus({
-          script: { code: giftCardScript, version: LANGUAGE_VERSION },
-          redeemer: { data: mConStr1([]) },
-          assets: { [tokenNameHex]: -1n },
-        }),
-        referenceInput({ utxo: settingsUtxo, label: "settings" }),
-      ],
-      { payer: this.wallet },
-    );
-  };
+  private datumOutput(
+    address: string,
+    datum: KmProofDatum,
+    lovelace?: bigint,
+    label?: string,
+  ): OutputPart {
+    return output({
+      address,
+      value: lovelace === undefined ? {} : { lovelace },
+      datum: { type: "inline", data: { type: "CBOR", content: datumToCbor(datum) } },
+      label,
+    });
+  }
 
-  /**
-   * Find the gift-card UTxO produced by a `createGiftCard` transaction: the
-   * output carrying an inline datum (the one locked at the redeem address).
-   */
-  getGiftCardUtxo = async (txHash: string): Promise<UTxO | undefined> => {
-    const utxos = await this.provider.fetchUTxOs(txHash);
-    return utxos.find((u) => u.output.plutusData !== undefined);
-  };
+  /** The enterprise address of a payment key on the builder's network. */
+  private keyAddress(keyHash: string): string {
+    return serializeAddressObj(pubKeyAddress(keyHash), this.builder.network.networkId);
+  }
+
+  /** `given` if its payment key is `keyHash`, else the key's enterprise address. */
+  private payoutAddress(keyHash: string, given: string | undefined, field: string): string {
+    if (given === undefined) return this.keyAddress(keyHash);
+    if (deserializeAddress(given).pubKeyHash !== keyHash) {
+      throw new Error(`${field}: its payment key is not ${keyHash}`);
+    }
+    return given;
+  }
+
+  private build(parts: TxPart[]): Promise<BuiltTx> {
+    return this.builder.build(parts, { payer: this.wallet });
+  }
+}
+
+/** The datum of a kmproof UTxO, or undefined if it has none or it is malformed. */
+export function readDatum(utxo: Utxo): KmProofDatum | undefined {
+  if (utxo.datum?.type !== "inline") return undefined;
+  try {
+    return datumFromCbor(utxo.datum.data.content);
+  } catch {
+    return undefined;
+  }
+}
+
+function matchesActor(datum: KmProofDatum, filter: ActorFilter): boolean {
+  if (filter.funder !== undefined && datum.funder !== filter.funder.toLowerCase()) return false;
+  if (filter.worker !== undefined && datum.worker !== filter.worker.toLowerCase()) return false;
+  if (filter.verifier !== undefined) {
+    const v = filter.verifier.toLowerCase();
+    const ok =
+      datum.kind === "Visit"
+        ? datum.verifier === v
+        : datum.destinations.some((d) => d.verifier === v);
+    if (!ok) return false;
+  }
+  return true;
 }

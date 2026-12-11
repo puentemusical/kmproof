@@ -1,40 +1,93 @@
+import { deserializeAddress, deserializeDatum, stringToHex } from "@meshsdk/core";
 import { describe, expect, it } from "vitest";
 
 import {
-  getBundledValidators,
-  GiftCardContract,
+  beforeDeadlineValidity,
+  bundledBlueprint,
+  checkAllowanceTerms,
+  getBundledKmProofValidator,
   hasBundledBlueprint,
+  KMPROOF_VALIDATOR,
+  KmProofContract,
+  planRegisterVisit,
+  reclaimValidity,
+  registerValidity,
   type SettingsRef,
+  VALIDITY_WINDOW_MS,
 } from "./contract.js";
+import {
+  type AllowanceDatum,
+  datumFromCbor,
+  datumToCbor,
+  type KmProofRedeemer,
+  LAYOUT,
+  redeemerFromCbor,
+  redeemerToCbor,
+  type VisitDatum,
+} from "./datum.js";
 import { settingsRefFor } from "./settings.js";
 
-// The blueprint is bundled before tests run (the npm "pretest" hook calls
-// scripts/bundle-blueprint.mjs), so these run only once the on-chain component
-// has been built. They need no wallet or network — script parameterisation and
-// address derivation are pure.
+// Unit tests: no wallet, no network. Script parameterisation, address
+// derivation and the datum encoding are pure. The blueprint is bundled before
+// tests run (the npm "pretest" hook), so the tests that need it run only once
+// the on-chain component has been built.
 const bundled = hasBundledBlueprint();
 
-// A throwaway seed UTxO — script derivation is pure, so any well-formed
-// reference works for an offline test.
-const SEED_UTXO = {
-  txHash: "0000000000000000000000000000000000000000000000000000000000000000",
-  outputIndex: 0,
+// --- Fixtures: the same terms as on-chain/lib/kmproof/fixtures.ak -------------
+
+const FUNDER = "f1".repeat(28);
+const WORKER = "b1".repeat(28);
+const VERIFIER_A = "c1".repeat(28);
+const VERIFIER_B = "c2".repeat(28);
+const SCHOOL_A = stringToHex("SCH-001");
+const SCHOOL_B = stringToHex("SCH-002");
+const START = 1_767_225_600_000n; // 2026-01-01T00:00:00Z
+const DEADLINE = 1_769_817_600_000n; // 30 days later
+const DEPOSIT = 1_500_000n;
+
+const ALLOWANCE: AllowanceDatum = {
+  kind: "Allowance",
+  funder: FUNDER,
+  worker: WORKER,
+  destinations: [
+    { id: SCHOOL_A, kmRoundTrip: 120n, verifier: VERIFIER_A },
+    { id: SCHOOL_B, kmRoundTrip: 80n, verifier: VERIFIER_B },
+  ],
+  kmTotal: 500n,
+  kmAvailable: 500n,
+  rate: 100_000n,
+  start: START,
+  deadline: DEADLINE,
+};
+const ALLOWANCE_LOVELACE = 52_000_000n; // 500 km * 0.1 ADA + 2 ADA reserve
+
+const VISIT_A: VisitDatum = {
+  kind: "Visit",
+  funder: FUNDER,
+  worker: WORKER,
+  destinationId: SCHOOL_A,
+  verifier: VERIFIER_A,
+  km: 120n,
+  amount: 12_000_000n,
+  deposit: DEPOSIT,
+  deadline: DEADLINE,
 };
 
+/** A Settings reference, distinct per `outputIndex` of its seed UTxO. */
 function settingsRef(outputIndex: number): SettingsRef {
   return settingsRefFor(
     {
-      seedUtxo: { ...SEED_UTXO, outputIndex },
-      authKeyHash: "00000000000000000000000000000000000000000000000000000000",
+      seedUtxo: { txHash: "00".repeat(32), outputIndex },
+      authKeyHash: "00".repeat(28),
       applyDelay: 0,
     },
     0,
   );
 }
 
-function offlineContract(settings: SettingsRef): GiftCardContract {
-  return new GiftCardContract({
-    // Pure derivation does not touch these; cast for the offline test.
+function offlineContract(settings: SettingsRef): KmProofContract {
+  return new KmProofContract({
+    // Address derivation does not touch these; cast for the offline test.
     provider: undefined as never,
     wallet: undefined as never,
     network: "preview",
@@ -42,32 +95,203 @@ function offlineContract(settings: SettingsRef): GiftCardContract {
   });
 }
 
-describe("GiftCard off-chain", () => {
-  it.runIf(bundled)("bundles both validators from the blueprint", () => {
-    const { giftCard, redeem } = getBundledValidators();
-    expect(giftCard.length).toBeGreaterThan(0);
-    expect(redeem.length).toBeGreaterThan(0);
+/** Constructor index and field count of a CBOR datum or redeemer. */
+function shape(cbor: string): { index: number; arity: number } {
+  const d = deserializeDatum(cbor);
+  return { index: Number(d.constructor), arity: d.fields.length };
+}
+
+// --- Script and address ---------------------------------------------------------
+
+describe("kmproof script and address", () => {
+  it.runIf(bundled)("bundles the kmproof validator from the blueprint", () => {
+    expect(getBundledKmProofValidator().length).toBeGreaterThan(0);
   });
 
-  it.runIf(bundled)(
-    "derives a policy id and redeem address from the bundled blueprint",
-    () => {
-      const scripts = offlineContract(settingsRef(0)).getScripts("hello world", SEED_UTXO);
+  it.runIf(bundled)("derives the script hash and an enterprise script address", () => {
+    const contract = offlineContract(settingsRef(0));
+    // Blake2b-224 script hash: 28 bytes, 56 hex chars.
+    expect(contract.scriptHash).toMatch(/^[0-9a-f]{56}$/);
+    // Preview is a test network: bech32 with the `addr_test` prefix.
+    expect(contract.address.startsWith("addr_test")).toBe(true);
+    // The address is that script, and carries no stake credential.
+    const parts = deserializeAddress(contract.address);
+    expect(parts.scriptHash).toBe(contract.scriptHash);
+    expect(parts.pubKeyHash).toBe("");
+    expect(parts.stakeCredentialHash).toBe("");
+    expect(parts.stakeScriptCredentialHash).toBe("");
+  });
 
-      // Policy id is a 28-byte blake2b-224 hash → 56 hex chars.
-      expect(scripts.policyId).toMatch(/^[0-9a-f]{56}$/);
-      // Preview/preprod script addresses are bech32 with the `addr_test` HRP.
-      expect(scripts.redeemAddress.startsWith("addr_test")).toBe(true);
-      // The asset unit is policy id + hex token name ("hello world").
-      expect(scripts.unit).toBe(scripts.policyId + "68656c6c6f20776f726c64");
-    },
-  );
+  it.runIf(bundled)("derives the same address for the same Settings instance", () => {
+    expect(offlineContract(settingsRef(0)).address).toBe(
+      offlineContract(settingsRef(0)).address,
+    );
+  });
 
-  it.runIf(bundled)("binds the redeem address to the Settings instance", () => {
-    const a = offlineContract(settingsRef(0)).getScripts("hello world", SEED_UTXO);
-    const b = offlineContract(settingsRef(1)).getScripts("hello world", SEED_UTXO);
-    // Same mint policy, different redeem script: the settings are a parameter.
-    expect(b.policyId).toBe(a.policyId);
-    expect(b.redeemAddress).not.toBe(a.redeemAddress);
+  it.runIf(bundled)("binds the address to the Settings instance", () => {
+    // spec: "the kmproof script address is bound to one Settings instance".
+    const a = offlineContract(settingsRef(0));
+    const b = offlineContract(settingsRef(1));
+    expect(b.scriptHash).not.toBe(a.scriptHash);
+    expect(b.address).not.toBe(a.address);
+  });
+});
+
+// --- Datum and redeemer encoding ----------------------------------------------
+
+describe("datum and redeemer encoding", () => {
+  it("round-trips an Allowance", () => {
+    expect(datumFromCbor(datumToCbor(ALLOWANCE))).toEqual(ALLOWANCE);
+  });
+
+  it("round-trips a Visit", () => {
+    expect(datumFromCbor(datumToCbor(VISIT_A))).toEqual(VISIT_A);
+  });
+
+  it("round-trips large and negative integers", () => {
+    // On-chain Int is unbounded; decoding must not go through a JS number.
+    const big = { ...VISIT_A, amount: 2n ** 70n, deposit: -1n };
+    expect(datumFromCbor(datumToCbor(big))).toEqual(big);
+  });
+
+  it("encodes Allowance as Constr 0 and Visit as Constr 1, 8 fields each", () => {
+    expect(shape(datumToCbor(ALLOWANCE))).toEqual({ index: 0, arity: 8 });
+    expect(shape(datumToCbor(VISIT_A))).toEqual({ index: 1, arity: 8 });
+  });
+
+  it("round-trips every redeemer with indices 0-3", () => {
+    const redeemers: KmProofRedeemer[] = [
+      { kind: "RegisterVisit", destinationId: SCHOOL_A },
+      { kind: "Approve" },
+      { kind: "Reject" },
+      { kind: "Reclaim" },
+    ];
+    redeemers.forEach((r, i) => {
+      const cbor = redeemerToCbor(r);
+      expect(redeemerFromCbor(cbor)).toEqual(r);
+      expect(shape(cbor).index).toBe(i);
+    });
+  });
+
+  it("normalises hex to lower case", () => {
+    const upper = { ...VISIT_A, funder: FUNDER.toUpperCase() };
+    expect(datumFromCbor(datumToCbor(upper)).funder).toBe(FUNDER);
+  });
+
+  it("refuses a key hash that is not 28 bytes", () => {
+    expect(() => datumToCbor({ ...VISIT_A, worker: "abcd" })).toThrow(/28-byte/);
+  });
+
+  it("refuses to decode a malformed datum", () => {
+    // A Visit-shaped datum with constructor 2, and one with a missing field.
+    expect(() => datumFromCbor(redeemerToCbor({ kind: "Reject" }))).toThrow(
+      /unknown constructor 2/,
+    );
+    expect(() => datumFromCbor(redeemerToCbor({ kind: "Approve" }))).toThrow(
+      /expected constructor 1 with 8 fields/,
+    );
+  });
+
+  it.runIf(bundled)("matches the blueprint's constructor indices and field order", () => {
+    // The encoder's LAYOUT against the CIP-57 schema the on-chain build wrote:
+    // reordering a field in types.ak without updating datum.ts fails here.
+    type Constructor = { title: string; index: number; fields: { title: string }[] };
+    const definitions = bundledBlueprint!.definitions as Record<
+      string,
+      { anyOf: Constructor[] }
+    >;
+    const schema = (name: string) => definitions[`kmproof/types/${name}`]!.anyOf;
+    const constructors = [
+      ...schema("Datum"),
+      ...schema("Redeemer"),
+      ...schema("Destination"),
+    ];
+    for (const c of constructors) {
+      const layout = LAYOUT[c.title as keyof typeof LAYOUT];
+      expect(layout, `LAYOUT has no ${c.title}`).toBeDefined();
+      expect({ index: c.index, fields: c.fields.map((f) => f.title) }).toEqual({
+        index: layout.index,
+        fields: [...layout.fields],
+      });
+    }
+    expect(constructors).toHaveLength(Object.keys(LAYOUT).length);
+  });
+
+  it.runIf(bundled)("names the validator as the blueprint does", () => {
+    const titles = bundledBlueprint!.validators.map((v) => v.title);
+    expect(titles.some((t) => t.endsWith(`.${KMPROOF_VALIDATOR}`))).toBe(true);
+  });
+});
+
+// --- Pure rules the builders apply --------------------------------------------
+
+describe("register visit plan", () => {
+  it("splits the allowance as R7 and R8 ask", () => {
+    const plan = planRegisterVisit(ALLOWANCE, ALLOWANCE_LOVELACE, SCHOOL_A, DEPOSIT);
+    expect(plan.allowance).toEqual({ ...ALLOWANCE, kmAvailable: 380n });
+    expect(plan.allowanceLovelace).toBe(ALLOWANCE_LOVELACE - 12_000_000n);
+    expect(plan.visit).toEqual(VISIT_A);
+    expect(plan.visitLovelace).toBe(12_000_000n + DEPOSIT);
+  });
+
+  it("takes the km and the verifier from the allowance (R3)", () => {
+    const plan = planRegisterVisit(ALLOWANCE, ALLOWANCE_LOVELACE, SCHOOL_B, DEPOSIT);
+    expect(plan.visit.km).toBe(80n);
+    expect(plan.visit.verifier).toBe(VERIFIER_B);
+  });
+
+  it("refuses an unknown destination, too many km, or a negative deposit", () => {
+    expect(() =>
+      planRegisterVisit(ALLOWANCE, ALLOWANCE_LOVELACE, stringToHex("SCH-999"), DEPOSIT),
+    ).toThrow(/not in this allowance/);
+    expect(() =>
+      planRegisterVisit({ ...ALLOWANCE, kmAvailable: 119n }, ALLOWANCE_LOVELACE, SCHOOL_A, DEPOSIT),
+    ).toThrow(/Not enough km/);
+    expect(() => planRegisterVisit(ALLOWANCE, ALLOWANCE_LOVELACE, SCHOOL_A, -1n)).toThrow(
+      /negative/,
+    );
+  });
+
+  it("checks the terms of a new allowance", () => {
+    expect(() => checkAllowanceTerms(ALLOWANCE)).not.toThrow();
+    expect(() => checkAllowanceTerms({ ...ALLOWANCE, destinations: [] })).toThrow();
+    expect(() => checkAllowanceTerms({ ...ALLOWANCE, rate: 0n })).toThrow();
+    expect(() => checkAllowanceTerms({ ...ALLOWANCE, deadline: START })).toThrow();
+    expect(() =>
+      checkAllowanceTerms({
+        ...ALLOWANCE,
+        destinations: [ALLOWANCE.destinations[0]!, ALLOWANCE.destinations[0]!],
+      }),
+    ).toThrow(/unique/);
+  });
+});
+
+describe("validity ranges", () => {
+  const inPeriod = Number(START) + 86_400_000;
+
+  it("gives Register both bounds, inside the period (R5)", () => {
+    expect(registerValidity(inPeriod, START, DEADLINE)).toEqual({
+      from: inPeriod,
+      until: inPeriod + VALIDITY_WINDOW_MS,
+    });
+    // Near the deadline the range is cut at the deadline.
+    const late = Number(DEADLINE) - 60_000;
+    expect(registerValidity(late, START, DEADLINE).until).toBe(Number(DEADLINE));
+    expect(() => registerValidity(Number(START) - 1, START, DEADLINE)).toThrow(/not started/);
+    expect(() => registerValidity(Number(DEADLINE), START, DEADLINE)).toThrow(/passed/);
+  });
+
+  it("gives Approve and Reject both bounds, up to the deadline (A3, J2)", () => {
+    const range = beforeDeadlineValidity(inPeriod, DEADLINE);
+    expect(range.from).toBe(inPeriod);
+    expect(range.until).toBeLessThanOrEqual(Number(DEADLINE));
+    expect(() => beforeDeadlineValidity(Number(DEADLINE) + 1, DEADLINE)).toThrow(/passed/);
+  });
+
+  it("gives Reclaim a lower bound strictly after the deadline (C2)", () => {
+    expect(reclaimValidity(Number(DEADLINE) + 1, DEADLINE)).toEqual({
+      from: Number(DEADLINE) + 1,
+    });
+    expect(() => reclaimValidity(Number(DEADLINE), DEADLINE)).toThrow(/after the deadline/);
   });
 });
