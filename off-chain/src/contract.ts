@@ -127,9 +127,6 @@ export function getBundledKmProofValidator(): string {
  */
 export type KmProofProvider = IFetcher & ISubmitter;
 
-/** The same provider type under the name ./settings.ts and ./giftcard.ts use. */
-export type GiftCardProvider = KmProofProvider;
-
 /** The UTxO holding the settings NFT, or undefined if it isn't on chain. */
 export async function findSettingsUtxo(
   fetcher: IFetcher,
@@ -142,27 +139,17 @@ export async function findSettingsUtxo(
   return utxos.find((u) => u.output.plutusData !== undefined);
 }
 
-// The generated GiftCard example, kept until the CLI and the integration test
-// move to KmProof (plan step 6). See ./giftcard.ts.
-export {
-  GiftCardContract,
-  type GiftCardContractInput,
-  type GiftCardScripts,
-  type GiftCardValidators,
-  type GiftValue,
-  getBundledValidators,
-  getGiftCardValidators,
-  type SeedUtxo,
-} from "./giftcard.js";
-
 // --- Pure rules (no chain access) ---------------------------------------------
 
 /**
  * How long a transaction stays valid. The spec asks for short ranges; it must
  * still outlast block production (about 20 s on public networks) plus
- * submission.
+ * submission. It must also stay inside the window in which the node can turn
+ * a time into a slot (3k/f slots past its tip): 36 h on public networks, but
+ * only 300 s on the Yaci devnet (k = 100, f = 1), where a 10-minute range was
+ * refused by the ledger.
  */
-export const VALIDITY_WINDOW_MS = 10 * 60_000;
+export const VALIDITY_WINDOW_MS = 3 * 60_000;
 
 /** A validity range in POSIX ms; `until` is left out only on Reclaim. */
 export type Validity = { from: number; until?: number };

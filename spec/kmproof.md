@@ -222,9 +222,10 @@ bound on Reclaim, and keep the ranges short.
   less lovelace than `km_total * rate`) or a `Visit` that never went through
   `RegisterVisit`. The creator locks their own funds, so nobody else loses
   money, but such UTxOs can mislead an interface. Mitigations: R3 re-checks
-  `km > 0` and `rate > 0`; off-chain code only shows visits whose creating
-  transaction spent an allowance; an authentication token (see E5) would close
-  it on-chain.
+  `km > 0` and `rate > 0`; an authentication token (see E5) would close it
+  on-chain. **Pending:** off-chain code should only show visits whose creating
+  transaction spent an allowance. The off-chain listing (`listUtxos`) does not
+  check this yet: it lists every UTxO whose datum reads as a `Visit`.
 - **Pause past the deadline:** if a pause lasts past the deadline, pending
   visits can no longer be approved. The verifier can still reject before the
   deadline, and the funder reclaims after it; the worker always gets the
@@ -266,6 +267,7 @@ Attacks that must fail:
 | T17 | Register on an allowance whose destination has `km_round_trip <= 0`, or whose `rate <= 0` |
 | T18 | A third script output in a register transaction |
 | T19 | Reject with `funder == worker` paying that key less than `amount + deposit` |
+| J2 | Reject after the deadline (`reject_after_deadline_fails`) |
 
 End-to-end on the devnet: approve cycle, reject cycle, reclaim after deadline,
 two visits on the same allowance.
