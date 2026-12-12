@@ -66,7 +66,8 @@ function AllowanceCard({ ctx, allowance }: { ctx: ViewContext; allowance: Allowa
     flow.run({
       label: "register",
       subject: code,
-      build: () => ctx.contract.registerVisit(allowance.utxo, chosen.id),
+      build: async () =>
+        ctx.contract.registerVisit(allowance.utxo, chosen.id, { collateral: await ctx.collateral() }),
       effects: (built) => {
         const visit = built.outputs.find((o) => o.label === "visit")?.value.lovelace ?? amount;
         return [t.review.register(code, formatAda(amount), formatAda(visit - amount))];

@@ -61,7 +61,7 @@ export function FunderView({ ctx, data }: { ctx: ViewContext; data: RoleData["fu
                 flow.run({
                   label: "reclaim",
                   subject: shorten(u.utxo.txHash, 8, 6),
-                  build: () => ctx.contract.reclaim(u.utxo),
+                  build: async () => ctx.contract.reclaim(u.utxo, { collateral: await ctx.collateral() }),
                   effects: () => [t.review.reclaimAllowance(formatAda(u.utxo.value.lovelace))],
                 }),
               )
@@ -87,8 +87,11 @@ export function FunderView({ ctx, data }: { ctx: ViewContext; data: RoleData["fu
                 flow.run({
                   label: "reclaim",
                   subject: shorten(u.utxo.txHash, 8, 6),
-                  build: () =>
-                    ctx.contract.reclaim(u.utxo, { workerAddress: addressFor(u.datum.worker, ctx.accounts) }),
+                  build: async () =>
+                    ctx.contract.reclaim(u.utxo, {
+                      workerAddress: addressFor(u.datum.worker, ctx.accounts),
+                      collateral: await ctx.collateral(),
+                    }),
                   effects: () => [
                     t.review.reclaimVisit(
                       formatAda(u.utxo.value.lovelace - u.datum.deposit),

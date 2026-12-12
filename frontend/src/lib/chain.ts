@@ -2,7 +2,7 @@
 // app's /api/chain proxy (the provider key stays on the server), and the
 // KmProof contract from kmproof-off-chain, bound to the deployed Settings.
 
-import { BlockfrostProvider, TxBuilder, type TxWallet } from "@meshsdk/core";
+import { BlockfrostProvider, TxBuilder, type TxWallet, type Utxo } from "@meshsdk/core";
 import {
   decodeSettings,
   findSettingsUtxo,
@@ -64,6 +64,12 @@ export async function readSettings(chain: Chain): Promise<SettingsState | null> 
 export async function walletAddress(chain: Chain, wallet: TxWallet): Promise<string> {
   const builder = new TxBuilder({ network: NETWORK, provider: chain.provider });
   return (await builder.readPayer(wallet)).changeAddress;
+}
+
+/** A wallet's UTxOs, as the transaction builder reads them. */
+export async function walletUtxos(chain: Chain, wallet: TxWallet): Promise<readonly Utxo[]> {
+  const builder = new TxBuilder({ network: NETWORK, provider: chain.provider });
+  return (await builder.readPayer(wallet)).utxos;
 }
 
 /** The chain's time: its latest block's, POSIX ms. */

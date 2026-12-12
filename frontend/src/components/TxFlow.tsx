@@ -150,6 +150,17 @@ function ReviewDialog(props: {
               <dt>{t.review.fee}</dt>
               <dd className="num">{formatAda(props.built.fee)}</dd>
             </dl>
+            {props.built.collateral && props.built.collateral.inputs.length > 0 && (
+              <dl className="kv">
+                <dt>{t.collateral.label}</dt>
+                <dd className="collateral-note">
+                  {t.collateral.review(
+                    formatAda(props.built.collateral.total),
+                    formatAda(props.built.collateral.inputs.reduce((sum, u) => sum + u.value.lovelace, 0n)),
+                  )}
+                </dd>
+              </dl>
+            )}
             <p className="hint">{t.review.validity}</p>
           </>
         )}

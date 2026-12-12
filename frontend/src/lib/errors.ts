@@ -2,6 +2,8 @@
 
 import type { Messages } from "@/i18n";
 
+import { NoCollateralError } from "./collateral";
+
 /** The text of an error, its details included (no secret reaches the browser). */
 export function errorText(err: unknown): string {
   if (err instanceof Error) {
@@ -25,6 +27,7 @@ function safeJson(value: unknown): string {
 }
 
 export function describeError(err: unknown, t: Messages): string {
+  if (err instanceof NoCollateralError) return t.collateral.missingBody;
   const text = errorText(err);
   const code = (err as { code?: number } | null)?.code;
   if (code === 2 || code === -3 || /declin|reject(ed)? by user|user (cancel|abort)|cancel+ed/i.test(text)) {

@@ -1,3 +1,4 @@
+import type { Utxo } from "@meshsdk/core";
 import type { KmProofContract } from "kmproof-off-chain";
 
 import type { KnownAccount } from "@/lib/accounts";
@@ -12,4 +13,9 @@ export type ViewContext = {
   /** Wall-clock now, POSIX ms (refreshed every few seconds). */
   now: number;
   accounts: KnownAccount[];
+  /**
+   * The collateral for a script transaction, read fresh from the wallet each
+   * time (see lib/collateral.ts). Throws NoCollateralError when there is none.
+   */
+  collateral: () => Promise<Utxo>;
 };

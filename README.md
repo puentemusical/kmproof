@@ -120,11 +120,18 @@ cp frontend/.env.example frontend/.env.local
 just frontend        # builds everything, then serves http://127.0.0.1:3000
 ```
 
-In Lace: switch to **Preprod**, and set collateral (Settings → Collateral) in
-each account that signs script transactions (worker, verifier, funder when
-reclaiming). For a demo with one seed, use accounts 0, 1 and 2 as funder,
-worker and verifier: connect each once so the app remembers their addresses,
-then switch accounts in Lace; the app follows the switch.
+In Lace, switch to **Preprod**. For a demo with one seed, use accounts 0, 1
+and 2 as funder, worker and verifier: connect each once so the app remembers
+their addresses, then switch accounts in Lace; the app follows the switch.
+
+**Collateral needs no wallet setting.** Registering, approving, rejecting and
+reclaiming run the script, so they put up collateral. The app uses the
+wallet's own collateral when it has one (CIP-30 `getCollateral`); otherwise it
+picks a UTxO of the account that holds only ADA and at least 5 tADA, with a
+collateral return, so only about 0.5 tADA is at stake, and only if a script
+failed (the builder evaluates them before signing). The account card shows
+which UTxO; if there is none, the app says so: send 5 tADA or more to that
+account (`frontend/src/lib/collateral.ts`; off-chain, `BuildOptions.collateral`).
 
 ### How the key stays on the server
 

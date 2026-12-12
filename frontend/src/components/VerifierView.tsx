@@ -19,7 +19,11 @@ export function VerifierView({ ctx, data }: { ctx: ViewContext; data: RoleData["
     flow.run({
       label: "approve",
       subject: destinationLabel(d.destinationId),
-      build: () => ctx.contract.approve(u.utxo, { workerAddress: addressFor(d.worker, ctx.accounts) }),
+      build: async () =>
+        ctx.contract.approve(u.utxo, {
+          workerAddress: addressFor(d.worker, ctx.accounts),
+          collateral: await ctx.collateral(),
+        }),
       effects: () => [t.review.approve(shortKey(d.worker), formatAda(d.amount + d.deposit))],
     });
   };
@@ -29,10 +33,11 @@ export function VerifierView({ ctx, data }: { ctx: ViewContext; data: RoleData["
     flow.run({
       label: "reject",
       subject: destinationLabel(d.destinationId),
-      build: () =>
+      build: async () =>
         ctx.contract.reject(u.utxo, {
           workerAddress: addressFor(d.worker, ctx.accounts),
           funderAddress: addressFor(d.funder, ctx.accounts),
+          collateral: await ctx.collateral(),
         }),
       effects: () => [
         t.review.reject(shortKey(d.funder), formatAda(d.amount), shortKey(d.worker), formatAda(d.deposit)),

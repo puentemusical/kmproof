@@ -257,9 +257,22 @@ type Actor = { wallet: MeshWallet; address: string; keyHash: string; contract: K
       KM_TOTAL - KM_A,
     );
 
-    const approveTx = await submit(
-      await verifier.contract.approve(reg.visit, { workerAddress: worker.address }),
+    // The verifier names its collateral (BuildOptions.collateral), as the web
+    // app does for wallets that cannot set one: a lovelace-only UTxO of at
+    // least 5 ADA, used as given, with a collateral return.
+    const pure = (await verifier.wallet.getUtxos()).find(
+      (u) => u.output.amount.length === 1 && BigInt(u.output.amount[0]!.quantity) >= 5_000_000n,
     );
+    expect(pure).toBeDefined();
+    const approveBuilt = await verifier.contract.approve(reg.visit, {
+      workerAddress: worker.address,
+      collateral: pure!,
+    });
+    expect(approveBuilt.collateral?.inputs.map((u) => `${u.txHash}#${u.outputIndex}`)).toEqual([
+      `${pure!.input.txHash}#${pure!.input.outputIndex}`,
+    ]);
+    expect(approveBuilt.collateral?.return).toBeDefined();
+    const approveTx = await submit(approveBuilt);
     expect(await paidTo(approveTx, worker.address)).toBe(visit.amount + visit.deposit);
     expect(await listed(reg.visit)).toBeUndefined();
   }, 300_000);

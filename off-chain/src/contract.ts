@@ -1,6 +1,7 @@
 import {
   applyParamsToScript,
   type BuiltTx,
+  collateral,
   deserializeAddress,
   guard,
   type IFetcher,
@@ -341,6 +342,16 @@ export type BuildOptions = {
    * when left out.
    */
   now?: number;
+  /**
+   * A UTxO of the wallet to put up as collateral, with a collateral return for
+   * what the fee does not need: it is forfeited only if a script fails, which
+   * the builder rules out by evaluating them first. Only the transactions that
+   * run the script take collateral (all but assignAllowance). Given, exactly
+   * this input is used, none is added. Left out, the builder chooses among the
+   * wallet's UTxOs, and asks a CIP-30 wallet's getCollateral only when none
+   * covers it.
+   */
+  collateral?: UtxoInput;
 };
 
 /** Where Approve, Reject and Reclaim pay. */
@@ -480,7 +491,7 @@ export class KmProofContract {
       this.datumOutput(utxo.address, plan.visit, plan.visitLovelace, "visit"),
       guard.pubKey({ keyHash: datum.worker, label: "worker" }),
       validity(window),
-    ]);
+    ], options);
   };
 
   /**
@@ -499,7 +510,7 @@ export class KmProofContract {
       output({ address: worker, value: { lovelace: datum.amount + datum.deposit }, label: "worker" }),
       guard.pubKey({ keyHash: datum.verifier, label: "verifier" }),
       validity(beforeDeadlineValidity(now, datum.deadline)),
-    ]);
+    ], options);
   };
 
   /**
@@ -528,7 +539,7 @@ export class KmProofContract {
       ...payouts,
       guard.pubKey({ keyHash: datum.verifier, label: "verifier" }),
       validity(beforeDeadlineValidity(now, datum.deadline)),
-    ]);
+    ], options);
   };
 
   /**
@@ -548,7 +559,7 @@ export class KmProofContract {
       const worker = this.payoutAddress(datum.worker, options.workerAddress, "workerAddress");
       parts.push(output({ address: worker, value: { lovelace: datum.deposit }, label: "worker" }));
     }
-    return this.build(parts);
+    return this.build(parts, options);
   };
 
   // --- Reading the chain --------------------------------------------------------
@@ -678,8 +689,12 @@ export class KmProofContract {
     return given;
   }
 
-  private build(parts: TxPart[]): Promise<BuiltTx> {
-    return this.builder.build(parts, { payer: this.wallet });
+  private build(parts: TxPart[], options: BuildOptions = {}): Promise<BuiltTx> {
+    if (options.collateral === undefined) return this.builder.build(parts, { payer: this.wallet });
+    return this.builder.build([...parts, collateral({ utxo: options.collateral, label: "collateral" })], {
+      payer: this.wallet,
+      topUpCollateral: false,
+    });
   }
 }
 

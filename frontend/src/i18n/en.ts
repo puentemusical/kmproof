@@ -243,10 +243,24 @@ export const en = {
     funds:
       "The wallet does not hold enough tADA for this transaction (amount, fee and change). Fund this account from the preprod faucet or another account.",
     collateral:
-      "The wallet has no collateral for a script transaction. In Lace, open Settings → Collateral and set it (it reserves 5 tADA).",
+      "The transaction's collateral could not be set up. The app needs a UTxO of this account holding only ADA, at least 5 tADA: send one to this account and try again.",
     expired: "The transaction expired before it was submitted. Build it again.",
     paused: "The protocol is paused: this action is disabled until it resumes.",
     generic: (message: string) => `The transaction failed: ${message}`,
+  },
+
+  collateral: {
+    label: "Collateral",
+    checking: "Checking…",
+    ready: (amount: string, source: string) => `${amount} UTxO, ${source}`,
+    fromWallet: "set in the wallet",
+    chosen: "chosen from this account",
+    missing: "None available",
+    missingTitle: "No collateral available for script transactions",
+    missingBody:
+      "Registering, approving, rejecting and reclaiming run the script, so they need collateral: a UTxO of this account holding only ADA, at least 5 tADA. Send 5 tADA or more to this account (from another account or the preprod faucet), then press Refresh. The wallet's own collateral setting is not needed.",
+    review: (atStake: string, utxo: string) =>
+      `${atStake} at stake from a ${utxo} UTxO; the rest comes back in a collateral return. Forfeited only if a script fails, and the scripts were evaluated before signing.`,
   },
 
   origin: {

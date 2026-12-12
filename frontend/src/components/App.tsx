@@ -6,9 +6,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { I18nProvider, useT } from "@/i18n";
 import { type KnownAccount, knownAccounts, rememberAccount } from "@/lib/accounts";
 import { recentActivity, trustedUtxos } from "@/lib/activity";
-import { type Chain, connectChain, contractFor, readSettings, walletAddress } from "@/lib/chain";
+import { type Chain, connectChain, contractFor, readSettings, walletAddress, walletUtxos } from "@/lib/chain";
+import { type Collateral, NoCollateralError, resolveCollateral } from "@/lib/collateral";
 import { errorText } from "@/lib/errors";
-import { formatTime } from "@/lib/format";
+import { formatAda, formatTime } from "@/lib/format";
 import { keyHashOf } from "@/lib/keys";
 import { dataFor, type Role, rolesOf, visibleRoles } from "@/lib/roles";
 import { involves, type ActivityEvent } from "@/lib/txview";
@@ -225,6 +226,26 @@ function Ledger({ chain }: { chain: Chain }) {
     };
   }, [wallet, adopt, refresh, t]);
 
+  // --- Collateral: the wallet's own, or a lovelace-only UTxO of >= 5 ADA -----
+  // Checked on connect and on every refresh, so a missing one shows before any
+  // action; each script transaction reads it again when it is built.
+  const [collateral, setCollateral] = useState<Collateral | "missing" | null>(null);
+  const findCollateral = useCallback(
+    (api: Cip30Api) => resolveCollateral(api as never, () => walletUtxos(chain, api)),
+    [chain],
+  );
+  useEffect(() => {
+    if (!wallet) return;
+    let live = true;
+    setCollateral(null);
+    findCollateral(wallet.api)
+      .then((c) => live && setCollateral(c))
+      .catch((err) => live && setCollateral(err instanceof NoCollateralError ? "missing" : null));
+    return () => {
+      live = false;
+    };
+  }, [wallet, updatedAt, findCollateral]);
+
   const disconnect = () => {
     lastWallet.set(null);
     setWallet(null);
@@ -247,7 +268,16 @@ function Ledger({ chain }: { chain: Chain }) {
 
   const paused = settings?.paused ?? true;
   const ctx: ViewContext | null =
-    wallet && contract ? { self: wallet.key, contract, paused, now, accounts } : null;
+    wallet && contract
+      ? {
+          self: wallet.key,
+          contract,
+          paused,
+          now,
+          accounts,
+          collateral: async () => (await findCollateral(wallet.api)).utxo,
+        }
+      : null;
 
   return (
     <TxFlowProvider chain={chain} onConfirmed={() => void refresh()}>
@@ -349,6 +379,23 @@ function Ledger({ chain }: { chain: Chain }) {
               </dd>
             </div>
             <div>
+              <dt>{t.collateral.label}</dt>
+              <dd>
+                {collateral === null ? (
+                  <span className="muted small">{t.collateral.checking}</span>
+                ) : collateral === "missing" ? (
+                  <span className="badge badge-warn">{t.collateral.missing}</span>
+                ) : (
+                  <span className="small">
+                    {t.collateral.ready(
+                      formatAda(collateral.utxo.value.lovelace),
+                      collateral.source === "wallet" ? t.collateral.fromWallet : t.collateral.chosen,
+                    )}
+                  </span>
+                )}
+              </dd>
+            </div>
+            <div>
               <dt>{t.wallet.roles}</dt>
               <dd className="role-badges">
                 {roles.length === 0 ? (
@@ -367,6 +414,12 @@ function Ledger({ chain }: { chain: Chain }) {
             {t.wallet.disconnect}
           </button>
         </section>
+      )}
+
+      {wallet && collateral === "missing" && (
+        <Notice kind="warn" title={t.collateral.missingTitle}>
+          {t.collateral.missingBody}
+        </Notice>
       )}
 
       {ctx && data && (

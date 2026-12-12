@@ -716,6 +716,12 @@ select.input {
 .dialog-body {
   padding: 16px 20px;
 }
+.collateral-note {
+  max-width: 340px;
+  text-align: right;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
 .effects {
   margin: 6px 0 0;
   padding-left: 18px;
