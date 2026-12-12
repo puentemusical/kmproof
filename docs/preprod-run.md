@@ -31,3 +31,12 @@ for its first script transaction and stopped after assigning its allowance:
 [`0a611d3d62cb607f…`](https://preprod.cardanoscan.io/transaction/0a611d3d62cb607fe1b7974590c682382c4d8eedfe2db2804aa0238bee991efe)
 (4.359350 tADA). That allowance stays at the script address until its deadline
 and is recovered by the same `--reclaim`.
+
+## Reclaim after the deadline
+
+- **Date:** 2026-12-12T01:27:28.431Z (`just -f off-chain/Justfile preprod-smoke --reclaim`)
+
+| Step | What happened | Transaction |
+|---|---|---|
+| 5. reclaim | funder reclaims an allowance (4.359350 tADA, 27 km unused) | [`43e7fa6d22836a5b…`](https://preprod.cardanoscan.io/transaction/43e7fa6d22836a5bb3ce5181ebfdcd9a24eccd9777f0e08ca027f86ad6d73552) |
+| 5. reclaim | funder reclaims an allowance (1.659350 tADA, 0 km unused) | [`922c888e259c4740…`](https://preprod.cardanoscan.io/transaction/922c888e259c474085965e95d3a9ff4d3be767b4dfb7b2b034eac4f94f8b3d54) |
