@@ -1,0 +1,33 @@
+{
+  "name": "kmproof-frontend",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "KmProof web app (Next.js) against preprod; the provider key stays on the server",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "next dev -H 127.0.0.1 -p 3000",
+    "build": "next build && node scripts/check-bundle.mjs",
+    "start": "next start -H 127.0.0.1 -p 3000",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@contracts-library/meshjs": "0.2.0",
+    "@meshsdk/core": "2.0.1",
+    "kmproof-off-chain": "file:../off-chain",
+    "next": "15.5.29",
+    "react": "19.1.10",
+    "react-dom": "19.1.10",
+    "server-only": "0.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "typescript": "^5.0.0",
+    "vitest": "2.1.9"
+  }
+}

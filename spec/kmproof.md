@@ -223,9 +223,11 @@ bound on Reclaim, and keep the ranges short.
   `RegisterVisit`. The creator locks their own funds, so nobody else loses
   money, but such UTxOs can mislead an interface. Mitigations: R3 re-checks
   `km > 0` and `rate > 0`; an authentication token (see E5) would close it
-  on-chain. **Pending:** off-chain code should only show visits whose creating
-  transaction spent an allowance. The off-chain listing (`listUtxos`) does not
-  check this yet: it lists every UTxO whose datum reads as a `Visit`.
+  on-chain. Interfaces should only show visits whose creating transaction
+  spent an allowance. The web app (`frontend/src/lib/activity.ts`,
+  `trustedUtxos`) applies this check, and hides allowances whose datum or value
+  is inconsistent; the off-chain listing (`listUtxos`) does not: it lists every
+  UTxO whose datum reads as a `Visit` (**pending** there).
 - **Pause past the deadline:** if a pause lasts past the deadline, pending
   visits can no longer be approved. The verifier can still reject before the
   deadline, and the funder reclaims after it; the worker always gets the

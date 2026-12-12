@@ -44,7 +44,7 @@ pause: _install
 unpause: _install
     npx tsx src/cli.ts unpause
 
-# A real KmProof cycle on preprod (fund two throwaway wallets, assign, approve,
+# A real KmProof cycle on preprod (fund accounts 1 and 2 of the seed, assign, approve,
 # reject, return the rest), written to ../docs/preprod-run.md. Submits real
 # transactions from the MNEMONIC wallet. `just preprod-smoke --plan` only reads
 # the chain and prints the amounts; `just preprod-smoke --reclaim`, after the

@@ -1,0 +1,40 @@
+# Frontend component (Next.js) — the KmProof web app, against preprod.
+# Part of kmproof
+#
+# The browser never sees the provider key: it calls this app's /api/chain
+# proxy, and the server adds the key from frontend/.env.local (git-ignored; see
+# .env.example). The app imports the transaction builders from the off-chain
+# library (kmproof-off-chain, a file: dependency on ../off-chain), so that
+# library must be built first: `just build` at the root does it.
+
+export NEXT_TELEMETRY_DISABLED := "1"
+
+# Install dependencies only when needed (see off-chain/Justfile).
+_install:
+    @if [ ! -d node_modules ] || [ package.json -nt node_modules ]; then npm install --no-fund --no-audit --loglevel=error; fi
+
+# The off-chain library's build output, which this app imports.
+_lib:
+    @if [ ! -f ../off-chain/dist/index.js ]; then echo '✗ off-chain/dist is missing: run `just build` at the repository root first.'; exit 1; fi
+
+# Production build, then fail if a provider key or URL reached the browser bundle.
+build: _install _lib
+    @npm run --silent build
+
+# Type-check and unit tests (proxy allowlist, roles, formatting, tx reading).
+test: _install _lib
+    @npm run --silent typecheck
+    @npm run --silent test
+
+# Serve the production build on http://127.0.0.1:3000 (loopback only: the
+# proxy holds your provider key).
+start: build
+    @if [ ! -f .env.local ]; then echo '! frontend/.env.local not found: copy .env.example and set your preprod provider key (the app will show how).'; fi
+    npm run --silent start
+
+# Development server with hot reload, on http://127.0.0.1:3000.
+dev: _install _lib
+    npm run --silent dev
+
+clean:
+    @rm -rf node_modules .next tsconfig.tsbuildinfo

@@ -28,30 +28,68 @@ test-off-chain:
     @echo '{{BOLD + CYAN}}▶ off-chain · testing · MeshJS{{NORMAL}}'
     @just -f off-chain/Justfile test
 
+# --- Frontend (Next.js) ---
+build-frontend:
+    @echo '{{BOLD + CYAN}}▶ frontend · building · Next.js{{NORMAL}}'
+    @just -f frontend/Justfile build
+
+test-frontend:
+    @echo '{{BOLD + CYAN}}▶ frontend · testing · Next.js{{NORMAL}}'
+    @just -f frontend/Justfile test
+
+# The KmProof web app on http://127.0.0.1:3000, against preprod. Put a preprod
+# provider key in frontend/.env.local first (see frontend/.env.example).
+# Long-running: the one top-level exception to "no top-level dev", required by
+# the hackathon rules (see AGENTS.md). Stop it with Ctrl-C.
+frontend: check-secrets build-on-chain build-off-chain
+    @echo '{{BOLD + CYAN}}▶ frontend · http://127.0.0.1:3000 · preprod{{NORMAL}}'
+    @just -f frontend/Justfile start
+
 # --- Devnet (Yaci DevKit) ---
 test-integration:
     @echo '{{BOLD + CYAN}}▶ devnet · integration test · Yaci DevKit{{NORMAL}}'
     @just -f devnet/Justfile test
 
 # --- Aggregate tasks ---
-# Fail if the committed root .env gives a secret a value. Secrets belong in
-# off-chain/.env.local (gitignored) or in exported environment variables; see
-# README.md, "Secrets". Prints the key names only, never the values.
+# Fail when a secret could be committed or reach a browser. Secrets belong in
+# off-chain/.env.local and frontend/.env.local (git-ignored) or in exported
+# environment variables; see README.md, "Secrets". Prints file and key names
+# only, never values. Checks:
+#   • the committed root .env and frontend/.env.example give no secret a value;
+#   • git tracks no .env.local;
+#   • no NEXT_PUBLIC_ variable (inlined into the browser bundle) names a key.
 check-secrets:
-    @if [ -f .env ] && grep -Eq '^[[:space:]]*(export[[:space:]]+)?(DEMETER_API_KEY|MNEMONIC)[[:space:]]*=[[:space:]]*[^[:space:]#]' .env; then echo '{{BOLD + RED}}✗ The root .env sets DEMETER_API_KEY or MNEMONIC. It is committed: move them to off-chain/.env.local (see README.md, "Secrets").{{NORMAL}}'; exit 1; fi
+    #!/usr/bin/env bash
+    set -uo pipefail
+    secret='^[[:space:]]*(export[[:space:]]+)?(DEMETER_API_KEY|BLOCKFROST_PROJECT_ID|MNEMONIC)[[:space:]]*=[[:space:]]*[^[:space:]#]'
+    fail=0
+    for f in .env frontend/.env.example off-chain/.env.example; do
+      if [ -f "$f" ] && grep -Eq "$secret" "$f"; then
+        echo "{{BOLD + RED}}✗ $f gives DEMETER_API_KEY, BLOCKFROST_PROJECT_ID or MNEMONIC a value. It is committed: move it to off-chain/.env.local or frontend/.env.local (see README.md, "Secrets").{{NORMAL}}"; fail=1
+      fi
+    done
+    tracked=$(git ls-files -- '*.env.local' '.env.local' 2>/dev/null)
+    if [ -n "$tracked" ]; then
+      echo "{{BOLD + RED}}✗ git tracks $(echo $tracked): an .env.local holds secrets and must stay untracked (git rm --cached <file>).{{NORMAL}}"; fail=1
+    fi
+    if [ -d frontend ] && grep -rEl 'NEXT_PUBLIC_[A-Z0-9_]*(KEY|SECRET|TOKEN|PROJECT|MNEMONIC|DEMETER|BLOCKFROST)' frontend --include='*.ts' --include='*.tsx' --include='*.mjs' --include='*.js' --include='.env*' --exclude-dir=node_modules --exclude-dir=.next >/dev/null 2>&1; then
+      echo "{{BOLD + RED}}✗ A NEXT_PUBLIC_ variable names a key in frontend/: Next.js inlines those into the browser bundle. Keep provider keys server-side (frontend/src/server).{{NORMAL}}"; fail=1
+    fi
+    exit $fail
 
-build: check-secrets build-on-chain build-off-chain
+build: check-secrets build-on-chain build-off-chain build-frontend
     @echo '{{BOLD + GREEN}}✓ Build complete{{NORMAL}}'
 
 # Build the blueprint first (consumers read ../blueprint/plutus.json), then run
 # each component's tests in role order. A fullstack `protocol` component is the
 # blueprint producer, so it builds and tests first.
-test: build-on-chain test-on-chain test-off-chain test-integration
+test: build-on-chain test-on-chain test-off-chain build-off-chain test-frontend test-integration
     @echo '{{BOLD + BLACK + BG_GREEN}}  ✓  All tests passed  {{NORMAL}}'
 
 clean:
     just -f on-chain/Justfile clean
     just -f off-chain/Justfile clean
     just -f devnet/Justfile clean
+    just -f frontend/Justfile clean
     rm -f blueprint/plutus.json
     @echo '{{BOLD + GREEN}}✓ Clean complete{{NORMAL}}'

@@ -16,6 +16,10 @@ rules, attacks, known limits) is in [`spec/kmproof.md`](spec/kmproof.md).
 Generated with [cardano-init](https://github.com/input-output-hk/cardano-init);
 the generated gift-card example has been replaced by KmProof.
 
+**Try it:** `just frontend` serves the web app against preprod on
+<http://127.0.0.1:3000> (see [Frontend](#frontend-nextjs)). Evidence of a real
+cycle on preprod, with every transaction linked: [`docs/preprod-run.md`](docs/preprod-run.md).
+
 ## Architecture
 
 ```
@@ -25,6 +29,7 @@ kmproof/
 ├── on-chain/                   # Aiken
 ├── off-chain/                  # MeshJS (TypeScript)
 ├── devnet/                     # Yaci DevKit (TypeScript)
+├── frontend/                   # Next.js web app (TypeScript), against preprod
 ├── blueprint/                  # CIP-57 Plutus blueprint (drop or build plutus.json here)
 ├── spec/                       # Protocol specification (plain Markdown)
 └── README.md
@@ -84,6 +89,63 @@ proposal's validity window has closed, about 3 minutes).
 
 The library is pre-release and not audited: its behavior and script hashes may change between v0.x versions.
 
+## Frontend: Next.js
+
+`frontend/` is the KmProof web app: connect a CIP-30 wallet (Lace), and the app
+detects your role from the allowances and visits on chain that name your key.
+
+- **Funder:** assign an allowance (worker, destinations with their round-trip
+  km and verifier, rate, period), follow allowances and visits, reclaim after
+  the deadline.
+- **Worker:** see your allowances, register a visit by choosing a destination,
+  follow your visits and history.
+- **Verifier:** decide the visits to your destinations: Approve and Reject,
+  side by side, with the same weight.
+
+Every action is built first and reviewed (exact amounts and fee) before the
+wallet signs; after it, the app shows the transaction hash with its
+[Cardanoscan](https://preprod.cardanoscan.io) link. The protocol's pause state
+(Settings) is always visible, and the actions a pause disables are greyed out.
+
+### Run it
+
+Needs Node 22, [`just`](https://just.systems) and [Aiken](https://aiken-lang.org)
+(the validator is compiled from source; the app checks that the address it
+computes matches the deployed one), plus a preprod provider key:
+
+```bash
+cp frontend/.env.example frontend/.env.local
+# set DEMETER_API_KEY (Demeter, preprod), or CHAIN_PROVIDER=blockfrost and
+# BLOCKFROST_PROJECT_ID (Blockfrost, preprod)
+just frontend        # builds everything, then serves http://127.0.0.1:3000
+```
+
+In Lace: switch to **Preprod**, and set collateral (Settings → Collateral) in
+each account that signs script transactions (worker, verifier, funder when
+reclaiming). For a demo with one seed, use accounts 0, 1 and 2 as funder,
+worker and verifier: connect each once so the app remembers their addresses,
+then switch accounts in Lace; the app follows the switch.
+
+### How the key stays on the server
+
+The browser never talks to the provider. Mesh's `BlockfrostProvider` in the
+browser points at the app's own `/api/chain` route; that route
+(`frontend/src/app/api/chain/[...path]/route.ts`) adds the key from
+`frontend/.env.local` on the server and forwards the request. It forwards only
+the Blockfrost endpoints the builders use (an allowlist, unit-tested), passes no
+client header or cookie on, strips provider URLs from errors, answers only
+loopback hosts and same-origin posts, and the server listens on `127.0.0.1`
+only. `frontend/src/server/` is `server-only`, so importing it from browser code
+fails the build; after every build, `scripts/check-bundle.mjs` fails if the key
+or the Demeter hostname appears in `.next/static`. No variable uses the
+`NEXT_PUBLIC_` prefix, and `just check-secrets` fails if one names a key.
+
+The transaction builders are not duplicated: the app imports
+`KmProofContract` from the off-chain library (`kmproof-off-chain`, a `file:`
+dependency on `off-chain/`), and signs with the CIP-30 wallet directly. All UI
+text lives in one file, [`frontend/src/i18n/en.ts`](frontend/src/i18n/en.ts),
+ready for more languages.
+
 ## Devnet: Yaci DevKit
 
 The `devnet/` directory runs a local throwaway chain via Yaci DevKit. `just test-integration` spins it up, runs a smoke test and the off-chain KmProof integration test against it, and tears it down (the first run downloads ~720 MB of devnet components); `just -f devnet/Justfile dev` starts a persistent devnet that off-chain components connect to automatically (via `.env`).
@@ -109,4 +171,6 @@ The root `.env` is **committed** (it is the shared connection seam), so it must 
 cp off-chain/.env.example off-chain/.env.local   # then fill in DEMETER_API_KEY and MNEMONIC
 ```
 
-Exported environment variables work too, and take precedence over every file. `just build` refuses to run if the root `.env` gives `DEMETER_API_KEY` or `MNEMONIC` a value. Neither is needed by `just build` or `just test`: the unit tests need no network, and the integration test runs on the local devnet. Demeter's key travels in the API's hostname, so check logs and error messages for it before sharing them. While a local devnet has written `INDEXER_URL` into `.env`, the devnet is used instead of Demeter; `just -f devnet/Justfile clean` blanks it.
+The web app needs only a provider key, in **`frontend/.env.local`** (also gitignored, see [Frontend](#frontend-nextjs)); it never needs a mnemonic: the wallet signs.
+
+Exported environment variables work too, and take precedence over every file. `just build` (and `just frontend`) refuses to run if the root `.env` or an `.env.example` gives `DEMETER_API_KEY`, `BLOCKFROST_PROJECT_ID` or `MNEMONIC` a value, if git tracks an `.env.local`, or if a `NEXT_PUBLIC_` variable names a key (`just check-secrets`). Neither is needed by `just build` or `just test`: the unit tests need no network, and the integration test runs on the local devnet. Demeter's key travels in the API's hostname, so check logs and error messages for it before sharing them. While a local devnet has written `INDEXER_URL` into `.env`, the devnet is used instead of Demeter; `just -f devnet/Justfile clean` blanks it.
