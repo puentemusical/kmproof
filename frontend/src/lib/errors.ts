@@ -26,13 +26,23 @@ function safeJson(value: unknown): string {
   }
 }
 
+/** Whether the user cancelled in the wallet (CIP-30 user-declined, or the wording wallets use). */
+export function isDeclined(err: unknown): boolean {
+  const code = (err as { code?: number } | null)?.code;
+  const cause = (err as { cause?: unknown } | null)?.cause;
+  const text = errorText(err);
+  return (
+    code === 2 ||
+    code === -3 ||
+    /declin|reject(ed)? by (the )?user|user (cancel|abort|reject)|cancel+ed|denied/i.test(text) ||
+    (cause !== undefined && cause !== err && isDeclined(cause))
+  );
+}
+
 export function describeError(err: unknown, t: Messages): string {
   if (err instanceof NoCollateralError) return t.collateral.missingBody;
   const text = errorText(err);
-  const code = (err as { code?: number } | null)?.code;
-  if (code === 2 || code === -3 || /declin|reject(ed)? by user|user (cancel|abort)|cancel+ed/i.test(text)) {
-    return t.errors.declined;
-  }
+  if (isDeclined(err)) return t.errors.declined;
   if (/collateral/i.test(text)) return t.errors.collateral;
   if (/lovelace are missing|insufficient|not enough (funds|ada|lovelace)|UTxO Balance Insufficient/i.test(text)) {
     return t.errors.funds;

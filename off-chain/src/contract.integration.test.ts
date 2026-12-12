@@ -264,14 +264,14 @@ type Actor = { wallet: MeshWallet; address: string; keyHash: string; contract: K
       (u) => u.output.amount.length === 1 && BigInt(u.output.amount[0]!.quantity) >= 5_000_000n,
     );
     expect(pure).toBeDefined();
-    const approveBuilt = await verifier.contract.approve(reg.visit, {
-      workerAddress: worker.address,
-      collateral: pure!,
-    });
-    expect(approveBuilt.collateral?.inputs.map((u) => `${u.txHash}#${u.outputIndex}`)).toEqual([
-      `${pure!.input.txHash}#${pure!.input.outputIndex}`,
-    ]);
+    // No workerAddress: the contract finds the worker's full address (stake
+    // included) in the RegisterVisit that created the visit.
+    const approveBuilt = await verifier.contract.approve(reg.visit, { collateral: pure! });
+    const pureRef = `${pure!.input.txHash}#${pure!.input.outputIndex}`;
+    expect(approveBuilt.collateral?.inputs.map((u) => `${u.txHash}#${u.outputIndex}`)).toEqual([pureRef]);
     expect(approveBuilt.collateral?.return).toBeDefined();
+    // The collateral UTxO is kept out of the inputs, for the next transaction.
+    expect(approveBuilt.inputs.map((u) => `${u.txHash}#${u.outputIndex}`)).not.toContain(pureRef);
     const approveTx = await submit(approveBuilt);
     expect(await paidTo(approveTx, worker.address)).toBe(visit.amount + visit.deposit);
     expect(await listed(reg.visit)).toBeUndefined();
@@ -293,12 +293,9 @@ type Actor = { wallet: MeshWallet; address: string; keyHash: string; contract: K
 
   it("3. reject cycle: amount to the funder, deposit to the worker", async () => {
     const visit = (await listed(visitB))?.datum as VisitDatum;
-    const rejectTx = await submit(
-      await verifier.contract.reject(visitB, {
-        funderAddress: funder.address,
-        workerAddress: worker.address,
-      }),
-    );
+    // No addresses given: the worker's comes from the RegisterVisit, the
+    // funder's from walking the allowance chain back to the Assign.
+    const rejectTx = await submit(await verifier.contract.reject(visitB));
     expect(await paidTo(rejectTx, funder.address)).toBe(visit.amount);
     expect(await paidTo(rejectTx, worker.address)).toBe(visit.deposit);
     expect(await listed(visitB)).toBeUndefined();
@@ -345,9 +342,7 @@ type Actor = { wallet: MeshWallet; address: string; keyHash: string; contract: K
     await expect(funder.contract.reclaim(reg.visit)).rejects.toThrow(/after the deadline/);
 
     await waitUntil(provider, Number(deadline) + 1_000);
-    const reclaimVisitTx = await submit(
-      await funder.contract.reclaim(reg.visit, { workerAddress: worker.address }),
-    );
+    const reclaimVisitTx = await submit(await funder.contract.reclaim(reg.visit));
     expect(await paidTo(reclaimVisitTx, worker.address)).toBe(visit.deposit);
     await submit(await funder.contract.reclaim(reg.allowance));
 

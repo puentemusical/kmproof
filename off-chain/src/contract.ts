@@ -17,6 +17,7 @@ import {
   serializeAddressObj,
   spend,
   toUtxo,
+  TxBuildError,
   TxBuilder,
   type TxPart,
   type TxWallet,
@@ -358,8 +359,9 @@ export type BuildOptions = {
 export type PayoutOptions = BuildOptions & {
   /**
    * The worker's address. Any address whose payment key is the worker's
-   * (with or without a stake credential); defaults to the enterprise address
-   * of the key. Pass the worker's wallet address so the wallet shows it.
+   * (with or without a stake credential). Left out, the address the worker
+   * spent from in the chain's history (`payoutAddressOf`), else the key's
+   * enterprise address.
    */
   workerAddress?: string;
   /** The funder's address (Reject), on the same terms as `workerAddress`. */
@@ -502,7 +504,7 @@ export class KmProofContract {
     const { utxo, datum } = this.readOwn(visitUtxo, "Visit");
     const settingsUtxo = await this.settingsUtxo();
     const now = options.now ?? (await this.chainNow());
-    const worker = this.payoutAddress(datum.worker, options.workerAddress, "workerAddress");
+    const worker = await this.payTo(utxo, datum.worker, options.workerAddress, "workerAddress");
 
     return this.build([
       this.spendOwn(utxo, { kind: "Approve" }),
@@ -521,13 +523,13 @@ export class KmProofContract {
   reject = async (visitUtxo: UtxoInput, options: PayoutOptions = {}): Promise<BuiltTx> => {
     const { utxo, datum } = this.readOwn(visitUtxo, "Visit");
     const now = options.now ?? (await this.chainNow());
-    const worker = this.payoutAddress(datum.worker, options.workerAddress, "workerAddress");
+    const worker = await this.payTo(utxo, datum.worker, options.workerAddress, "workerAddress");
     const payouts =
       datum.funder === datum.worker
         ? [output({ address: worker, value: { lovelace: datum.amount + datum.deposit }, label: "worker" })]
         : [
             output({
-              address: this.payoutAddress(datum.funder, options.funderAddress, "funderAddress"),
+              address: await this.payTo(utxo, datum.funder, options.funderAddress, "funderAddress"),
               value: { lovelace: datum.amount },
               label: "funder",
             }),
@@ -556,7 +558,7 @@ export class KmProofContract {
       validity(reclaimValidity(now, datum.deadline)),
     ];
     if (datum.kind === "Visit") {
-      const worker = this.payoutAddress(datum.worker, options.workerAddress, "workerAddress");
+      const worker = await this.payTo(utxo, datum.worker, options.workerAddress, "workerAddress");
       parts.push(output({ address: worker, value: { lovelace: datum.deposit }, label: "worker" }));
     }
     return this.build(parts, options);
@@ -602,6 +604,26 @@ export class KmProofContract {
     const { pubKeyHash } = deserializeAddress(changeAddress);
     if (!pubKeyHash) throw new Error("The wallet's address has no payment key");
     return pubKeyHash;
+  };
+
+  /**
+   * The address to pay `keyHash` at for a UTxO of this script: the full
+   * address (stake credential included) the key spent from in the transaction
+   * that created the UTxO, or in those before it along the allowance chain
+   * back to the Assign (see keyAddressFromHistory). The validator checks
+   * payment credentials only (A4, J3, C3), so any address of the key is
+   * accepted, but wallets show only the full one. Falls back to the key's
+   * enterprise address when none is found or the lookup fails.
+   */
+  payoutAddressOf = async (utxoInput: UtxoInput, keyHash: string): Promise<string> => {
+    const { txHash } = toUtxo(utxoInput);
+    try {
+      const found = await keyAddressFromHistory(this.provider, this.scriptHash, txHash, keyHash);
+      if (found !== undefined) return found;
+    } catch {
+      // The history could not be read: pay the enterprise address.
+    }
+    return this.keyAddress(keyHash);
   };
 
   /** The chain's time: its latest block's, POSIX ms. */
@@ -680,22 +702,115 @@ export class KmProofContract {
     return serializeAddressObj(pubKeyAddress(keyHash), this.builder.network.networkId);
   }
 
-  /** `given` if its payment key is `keyHash`, else the key's enterprise address. */
-  private payoutAddress(keyHash: string, given: string | undefined, field: string): string {
-    if (given === undefined) return this.keyAddress(keyHash);
+  /**
+   * Where to pay `keyHash` for a UTxO of this script: `given` if its payment
+   * key is `keyHash`; else the full address the key spent from in the
+   * transactions that led to the UTxO (see payoutAddressOf).
+   */
+  private async payTo(utxo: Utxo, keyHash: string, given: string | undefined, field: string): Promise<string> {
+    if (given === undefined) return this.payoutAddressOf(utxo, keyHash);
     if (deserializeAddress(given).pubKeyHash !== keyHash) {
       throw new Error(`${field}: its payment key is not ${keyHash}`);
     }
     return given;
   }
 
-  private build(parts: TxPart[], options: BuildOptions = {}): Promise<BuiltTx> {
+  /**
+   * Build; with a collateral UTxO given, put it up and keep it out of the
+   * inputs, so it stays for the next transaction, unless the other UTxOs
+   * cannot pay: then it may be spent too.
+   */
+  private async build(parts: TxPart[], options: BuildOptions = {}): Promise<BuiltTx> {
     if (options.collateral === undefined) return this.builder.build(parts, { payer: this.wallet });
-    return this.builder.build([...parts, collateral({ utxo: options.collateral, label: "collateral" })], {
-      payer: this.wallet,
-      topUpCollateral: false,
-    });
+    const put = toUtxo(options.collateral);
+    const ref = `${put.txHash}#${put.outputIndex}`;
+    const withCollateral = [...parts, collateral({ utxo: put, label: "collateral" })];
+    try {
+      return await this.builder.build(withCollateral, {
+        payer: this.wallet,
+        topUpCollateral: false,
+        canSelect: (u) => `${u.txHash}#${u.outputIndex}` !== ref,
+      });
+    } catch (err) {
+      if (!TxBuildError.is(err, "INSUFFICIENT_FUNDS")) throw err;
+      return this.builder.build(withCollateral, { payer: this.wallet, topUpCollateral: false });
+    }
   }
+}
+
+// --- Payout addresses from the chain's history -----------------------------------
+
+/** An input or output of a transaction, as Blockfrost's `txs/{hash}/utxos` gives it. */
+export type TxIo = {
+  address: string;
+  tx_hash?: string;
+  output_index?: number;
+  collateral?: boolean;
+  reference?: boolean;
+};
+
+/** What `keyAddressFromHistory` reads: a Blockfrost-compatible `get`. */
+export type HistoryFetcher = { get(url: string): Promise<unknown> };
+
+/** Transactions walked back at most: each RegisterVisit adds one to the chain. */
+export const MAX_HISTORY_HOPS = 64;
+
+/**
+ * The address `keyHash` spent from among a transaction's inputs: one whose
+ * payment key it is, preferring one with a stake credential (the one a wallet
+ * shows). Reference inputs are someone else's reads and are skipped.
+ */
+export function keyAddressAmong(inputs: readonly TxIo[], keyHash: string): string | undefined {
+  let enterprise: string | undefined;
+  for (const io of inputs) {
+    if (io.reference) continue;
+    let parts: ReturnType<typeof deserializeAddress>;
+    try {
+      parts = deserializeAddress(io.address);
+    } catch {
+      continue;
+    }
+    if (parts.pubKeyHash !== keyHash) continue;
+    if (parts.stakeCredentialHash || parts.stakeScriptCredentialHash) return io.address;
+    enterprise ??= io.address;
+  }
+  return enterprise;
+}
+
+function isScriptInput(io: TxIo, scriptHash: string): boolean {
+  if (io.reference || io.collateral) return false;
+  try {
+    return deserializeAddress(io.address).scriptHash === scriptHash;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The address `keyHash` spent from, found by walking back from transaction
+ * `txHash`: its inputs first; when the key is not among them, the transaction
+ * that created its script input (the allowance it continued), and so on. A
+ * Visit's worker is found in the RegisterVisit that created it (the worker
+ * pays it); an Allowance's funder, in the Assign at the start of the chain.
+ * Undefined after MAX_HISTORY_HOPS, or when a transaction spends no script
+ * input.
+ */
+export async function keyAddressFromHistory(
+  fetcher: HistoryFetcher,
+  scriptHash: string,
+  txHash: string,
+  keyHash: string,
+  maxHops = MAX_HISTORY_HOPS,
+): Promise<string | undefined> {
+  let hash: string | undefined = txHash;
+  for (let hop = 0; hash !== undefined && hop < maxHops; hop++) {
+    const tx = (await fetcher.get(`txs/${hash}/utxos`)) as { inputs?: TxIo[] } | undefined;
+    const inputs = tx?.inputs ?? [];
+    const found = keyAddressAmong(inputs, keyHash);
+    if (found !== undefined) return found;
+    hash = inputs.find((io) => isScriptInput(io, scriptHash))?.tx_hash;
+  }
+  return undefined;
 }
 
 /** The datum of a kmproof UTxO, or undefined if it has none or it is malformed. */

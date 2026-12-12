@@ -2,14 +2,19 @@
 // reject, reclaim). Some wallets cannot set one (Lace may fail with "Failed to
 // set collateral"), so the app does not depend on it: it uses the wallet's own
 // collateral when it has one, and otherwise picks a UTxO of the account that
-// holds only ADA and at least 5 ADA. The transaction states a collateral return,
+// holds only ADA and at least 2 ADA. The builder keeps that UTxO out of the
+// transaction's inputs when the others can pay, so it stays for the next one. The transaction states a collateral return,
 // so only what the fee needs is at stake (about 0.5 tADA), and only if a script
 // failed, which the builder rules out by evaluating the scripts before signing.
 
 import { toUtxo, type Utxo } from "@meshsdk/core";
 
-/** The least a chosen collateral UTxO holds: what wallets conventionally set aside. */
-export const MIN_COLLATERAL = 5_000_000n;
+/**
+ * The least a chosen collateral UTxO holds: enough for any KmProof
+ * transaction's collateral (about 0.5 tADA) with room, and small enough that a
+ * modest top-up creates one.
+ */
+export const MIN_COLLATERAL = 2_000_000n;
 
 export function lovelaceOnly(u: Utxo): boolean {
   return Object.entries(u.value).every(([unit, qty]) => unit === "lovelace" || qty === 0n);
@@ -36,7 +41,7 @@ export function pickCollateral(utxos: readonly Utxo[]): Utxo | null {
 /** No UTxO the account could put up as collateral. */
 export class NoCollateralError extends Error {
   constructor() {
-    super("no lovelace-only UTxO of at least 5 ADA for collateral");
+    super("no lovelace-only UTxO of at least 2 ADA for collateral");
     this.name = "NoCollateralError";
   }
 }

@@ -11,15 +11,15 @@ function utxo(id: string, lovelace: bigint, extra: Record<string, bigint> = {}):
 }
 
 describe("pickCollateral", () => {
-  it("takes the smallest lovelace-only UTxO of at least 5 ADA", () => {
-    const chosen = pickCollateral([utxo("a", 9_000_000n), utxo("b", 5_000_000n), utxo("c", 120_000_000n)]);
-    expect(chosen?.value.lovelace).toBe(5_000_000n);
+  it("takes the smallest lovelace-only UTxO of at least 2 ADA", () => {
+    const chosen = pickCollateral([utxo("a", 9_000_000n), utxo("b", 2_000_000n), utxo("c", 120_000_000n)]);
+    expect(chosen?.value.lovelace).toBe(2_000_000n);
   });
 
-  it("skips UTxOs with tokens, and those under 5 ADA", () => {
+  it("skips UTxOs with tokens, and those under 2 ADA", () => {
     const withToken = utxo("a", 50_000_000n, { [TOKEN]: 1n });
     expect(lovelaceOnly(withToken)).toBe(false);
-    expect(pickCollateral([withToken, utxo("b", 4_999_999n)])).toBeNull();
+    expect(pickCollateral([withToken, utxo("b", 1_999_999n)])).toBeNull();
     expect(pickCollateral([withToken, utxo("c", 7_000_000n)])?.txHash.startsWith("c")).toBe(true);
   });
 
@@ -45,6 +45,6 @@ describe("resolveCollateral", () => {
   });
 
   it("says so when nothing qualifies", async () => {
-    await expect(resolveCollateral({}, async () => [utxo("f", 2_000_000n)])).rejects.toBeInstanceOf(NoCollateralError);
+    await expect(resolveCollateral({}, async () => [utxo("f", 1_500_000n)])).rejects.toBeInstanceOf(NoCollateralError);
   });
 });

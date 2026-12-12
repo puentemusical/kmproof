@@ -1,12 +1,12 @@
 "use client";
 
+
 import { useT } from "@/i18n";
-import { addressFor } from "@/lib/accounts";
 import { destinationLabel, formatAda } from "@/lib/format";
 import type { RoleData, VisitUtxo } from "@/lib/roles";
 
 import { Empty, Key } from "./Bits";
-import type { ViewContext } from "./shared";
+import { payee, type ViewContext } from "./shared";
 import { VisitTable } from "./Tables";
 import { useTxFlow } from "./TxFlow";
 
@@ -19,12 +19,11 @@ export function VerifierView({ ctx, data }: { ctx: ViewContext; data: RoleData["
     flow.run({
       label: "approve",
       subject: destinationLabel(d.destinationId),
-      build: async () =>
-        ctx.contract.approve(u.utxo, {
-          workerAddress: addressFor(d.worker, ctx.accounts),
-          collateral: await ctx.collateral(),
-        }),
-      effects: () => [t.review.approve(shortKey(d.worker), formatAda(d.amount + d.deposit))],
+      // The contract pays the worker where they spent from on chain.
+      build: async () => ctx.contract.approve(u.utxo, { collateral: await ctx.collateral() }),
+      effects: (built) => [
+        t.review.approve(shortKey(d.worker), formatAda(d.amount + d.deposit), payee(built, "worker")),
+      ],
     });
   };
 
@@ -33,14 +32,16 @@ export function VerifierView({ ctx, data }: { ctx: ViewContext; data: RoleData["
     flow.run({
       label: "reject",
       subject: destinationLabel(d.destinationId),
-      build: async () =>
-        ctx.contract.reject(u.utxo, {
-          workerAddress: addressFor(d.worker, ctx.accounts),
-          funderAddress: addressFor(d.funder, ctx.accounts),
-          collateral: await ctx.collateral(),
-        }),
-      effects: () => [
-        t.review.reject(shortKey(d.funder), formatAda(d.amount), shortKey(d.worker), formatAda(d.deposit)),
+      build: async () => ctx.contract.reject(u.utxo, { collateral: await ctx.collateral() }),
+      effects: (built) => [
+        t.review.reject(
+          shortKey(d.funder),
+          formatAda(d.amount),
+          payee(built, "funder"),
+          shortKey(d.worker),
+          formatAda(d.deposit),
+          payee(built, "worker"),
+        ),
       ],
     });
   };
@@ -145,3 +146,4 @@ export function VerifierView({ ctx, data }: { ctx: ViewContext; data: RoleData["
 function shortKey(key: string): string {
   return `${key.slice(0, 6)}…${key.slice(-4)}`;
 }
+

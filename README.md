@@ -121,17 +121,31 @@ just frontend        # builds everything, then serves http://127.0.0.1:3000
 ```
 
 In Lace, switch to **Preprod**. For a demo with one seed, use accounts 0, 1
-and 2 as funder, worker and verifier: connect each once so the app remembers
-their addresses, then switch accounts in Lace; the app follows the switch.
+and 2 as funder, worker and verifier. **Lace authorizes one account per site**,
+so switching accounts in Lace does not change the account a connected site
+sees. To act in another role, open the app at its other address
+(<http://localhost:3000> and <http://127.0.0.1:3000> are different sites to
+Lace), or revoke the site in Lace → Settings → Authorized DApps and connect
+again.
+
+**Payments land where the wallet shows them.** Approve, Reject and Reclaim pay
+the worker and the funder at the full address (stake key included) they used
+on chain: the worker's, from the inputs of the RegisterVisit that created the
+visit; the funder's, from the inputs of the Assign at the start of the
+allowance's chain (`KmProofContract.payoutAddressOf`). The validator checks
+payment keys only, so any address of the key is valid, but Lace does not show
+enterprise addresses (key only), the fallback when no address is found.
 
 **Collateral needs no wallet setting.** Registering, approving, rejecting and
 reclaiming run the script, so they put up collateral. The app uses the
 wallet's own collateral when it has one (CIP-30 `getCollateral`); otherwise it
-picks a UTxO of the account that holds only ADA and at least 5 tADA, with a
+picks a UTxO of the account that holds only ADA and at least 2 tADA, with a
 collateral return, so only about 0.5 tADA is at stake, and only if a script
-failed (the builder evaluates them before signing). The account card shows
-which UTxO; if there is none, the app says so: send 5 tADA or more to that
-account (`frontend/src/lib/collateral.ts`; off-chain, `BuildOptions.collateral`).
+failed (the builder evaluates them before signing). That UTxO is kept out of
+the transaction's inputs when the others can pay, so the same one serves
+every operation. The account card shows which UTxO; if there is none, the app
+says so: send 2 tADA or more to that account (`frontend/src/lib/collateral.ts`;
+off-chain, `BuildOptions.collateral`).
 
 ### How the key stays on the server
 

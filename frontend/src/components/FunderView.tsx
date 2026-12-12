@@ -3,7 +3,6 @@
 import { type FormEvent, useMemo, useState } from "react";
 
 import { useT } from "@/i18n";
-import { addressFor } from "@/lib/accounts";
 import {
   destinationId,
   formatAda,
@@ -19,7 +18,7 @@ import { keyHashOf } from "@/lib/keys";
 import type { RoleData } from "@/lib/roles";
 
 import { Empty } from "./Bits";
-import type { ViewContext } from "./shared";
+import { payee, type ViewContext } from "./shared";
 import { AllowanceTable, VisitTable } from "./Tables";
 import { useTxFlow } from "./TxFlow";
 
@@ -87,15 +86,12 @@ export function FunderView({ ctx, data }: { ctx: ViewContext; data: RoleData["fu
                 flow.run({
                   label: "reclaim",
                   subject: shorten(u.utxo.txHash, 8, 6),
-                  build: async () =>
-                    ctx.contract.reclaim(u.utxo, {
-                      workerAddress: addressFor(u.datum.worker, ctx.accounts),
-                      collateral: await ctx.collateral(),
-                    }),
-                  effects: () => [
+                  build: async () => ctx.contract.reclaim(u.utxo, { collateral: await ctx.collateral() }),
+                  effects: (built) => [
                     t.review.reclaimVisit(
                       formatAda(u.utxo.value.lovelace - u.datum.deposit),
                       formatAda(u.datum.deposit),
+                      payee(built, "worker"),
                     ),
                   ],
                 }),
@@ -118,6 +114,16 @@ function AssignForm({ ctx }: { ctx: ViewContext }) {
   const [start, setStart] = useState(() => toLocalInput(Date.now() - 5 * 60_000));
   const [deadline, setDeadline] = useState(() => toLocalInput(Date.now() + 48 * HOUR));
   const [errors, setErrors] = useState<string[]>([]);
+
+  function reset() {
+    setWorker("");
+    setRows([{ code: "", km: "", verifier: "" }]);
+    setKmTotal("");
+    setRate("0.1");
+    setStart(toLocalInput(Date.now() - 5 * 60_000));
+    setDeadline(toLocalInput(Date.now() + 48 * HOUR));
+    setErrors([]);
+  }
 
   const others = ctx.accounts.filter((a) => a.key !== ctx.self);
 
@@ -187,8 +193,15 @@ function AssignForm({ ctx }: { ctx: ViewContext }) {
       build: () => ctx.contract.assignAllowance(terms),
       effects: (built) => {
         const locked = built.outputs.find((o) => o.label === "allowance")?.value.lovelace ?? 0n;
-        return [t.review.assign(formatAda(locked), shorten(workerKey!, 6, 4))];
+        return [
+          t.review.assign(formatAda(locked), shorten(workerKey!, 6, 4)),
+          t.review.assignTerms(terms.kmTotal.toString(), formatAda(terms.rate), formatTime(terms.deadline)),
+          ...terms.destinations.map((d, i) =>
+            t.review.destinationLine(rows[i]!.code.trim(), d.kmRoundTrip.toString(), shorten(d.verifier, 6, 4)),
+          ),
+        ];
       },
+      onConfirmed: reset,
     });
   }
 

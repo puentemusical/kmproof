@@ -1,4 +1,10 @@
-import { deserializeAddress, deserializeDatum, stringToHex } from "@meshsdk/core";
+import {
+  deserializeAddress,
+  deserializeDatum,
+  pubKeyAddress,
+  serializeAddressObj,
+  stringToHex,
+} from "@meshsdk/core";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -8,6 +14,8 @@ import {
   getBundledKmProofValidator,
   hasBundledBlueprint,
   KMPROOF_VALIDATOR,
+  keyAddressAmong,
+  keyAddressFromHistory,
   KmProofContract,
   planRegisterVisit,
   reclaimValidity,
@@ -293,5 +301,93 @@ describe("validity ranges", () => {
       from: Number(DEADLINE) + 1,
     });
     expect(() => reclaimValidity(Number(DEADLINE), DEADLINE)).toThrow(/after the deadline/);
+  });
+});
+
+// --- Payout addresses from history ------------------------------------------------
+
+describe("payout addresses from the chain's history", () => {
+  // Account 0 (funder) and account 1 (worker) of a demo seed, base addresses;
+  // the worker's key alone as an enterprise address; the kmproof script.
+  const FUNDER_BASE =
+    "addr_test1qzansucpxs762svurprzv5053h3ysnq2mhssfuxt37fml7asja4cay88aje506nryulsvf6ketp72lf8752s6fqqgcjqk298gr";
+  const WORKER_BASE =
+    "addr_test1qrrn7z3mzfwht2mzg43w942yzg6n6defcf28xmj6y70kjpn5lvhrtyzkfdl2fl53hr0vpdykf2z963c6gd3pez8xas4qpuelu3";
+  const FUNDER = deserializeAddress(FUNDER_BASE).pubKeyHash;
+  const WORKER = deserializeAddress(WORKER_BASE).pubKeyHash;
+  const SCRIPT = "addr_test1wqh7afwykn744nccat4a83jct4ueas4eesan0qy82ph2rfcwpdp6j";
+  const SCRIPT_HASH = deserializeAddress(SCRIPT).scriptHash;
+  const WORKER_ENTERPRISE = serializeAddressObj(pubKeyAddress(WORKER), 0);
+
+  const h = (c: string) => c.repeat(64);
+  // assign (a) -> register (b) -> register (c): each register spends the
+  // allowance the transaction before it made, and is paid by the worker.
+  const history: Record<string, { inputs: object[] }> = {
+    [h("a")]: { inputs: [{ address: FUNDER_BASE, tx_hash: h("0"), output_index: 0 }] },
+    [h("b")]: {
+      inputs: [
+        { address: SCRIPT, tx_hash: h("a"), output_index: 0 },
+        { address: WORKER_BASE, tx_hash: h("1"), output_index: 0 },
+      ],
+    },
+    [h("c")]: {
+      inputs: [
+        { address: SCRIPT, tx_hash: h("b"), output_index: 0 },
+        { address: WORKER_BASE, tx_hash: h("b"), output_index: 2 },
+        { address: FUNDER_BASE, tx_hash: h("9"), output_index: 0, reference: true },
+      ],
+    },
+  };
+  const calls: string[] = [];
+  const fetcher = {
+    get: async (url: string) => {
+      calls.push(url);
+      const hash = url.split("/")[1]!;
+      if (!(hash in history)) throw new Error("404");
+      return history[hash];
+    },
+  };
+
+  it("prefers the address with a stake credential", () => {
+    const inputs = [{ address: WORKER_ENTERPRISE }, { address: WORKER_BASE }];
+    expect(keyAddressAmong(inputs, WORKER)).toBe(WORKER_BASE);
+    expect(keyAddressAmong([{ address: WORKER_ENTERPRISE }], WORKER)).toBe(WORKER_ENTERPRISE);
+    expect(keyAddressAmong([{ address: SCRIPT }, { address: FUNDER_BASE }], WORKER)).toBeUndefined();
+  });
+
+  it("skips reference inputs: they are reads, not the key spending", () => {
+    expect(keyAddressAmong([{ address: FUNDER_BASE, reference: true }], FUNDER)).toBeUndefined();
+  });
+
+  it("finds a visit's worker in the RegisterVisit that created it", async () => {
+    calls.length = 0;
+    expect(await keyAddressFromHistory(fetcher, SCRIPT_HASH, h("c"), WORKER)).toBe(WORKER_BASE);
+    expect(calls).toEqual([`txs/${h("c")}/utxos`]);
+  });
+
+  it("walks the allowance chain back to the Assign for the funder", async () => {
+    calls.length = 0;
+    expect(await keyAddressFromHistory(fetcher, SCRIPT_HASH, h("c"), FUNDER)).toBe(FUNDER_BASE);
+    expect(calls).toHaveLength(3);
+  });
+
+  it("gives up after the hop limit, or when the chain ends", async () => {
+    expect(await keyAddressFromHistory(fetcher, SCRIPT_HASH, h("c"), FUNDER, 2)).toBeUndefined();
+    const other = "ab".repeat(28);
+    expect(await keyAddressFromHistory(fetcher, SCRIPT_HASH, h("c"), other)).toBeUndefined();
+  });
+
+  it("pays the enterprise address when the history cannot be read", async () => {
+    const contract = new KmProofContract({
+      provider: { get: async () => Promise.reject(new Error("down")) } as never,
+      network: "preprod",
+      wallet: undefined as never,
+      settings: settingsRefFor(
+        { seedUtxo: { txHash: h("5"), outputIndex: 0 }, authKeyHash: FUNDER, applyDelay: 0 },
+        0,
+      ),
+    });
+    const visit = { txHash: h("c"), outputIndex: 1, address: SCRIPT, value: { lovelace: 2_613_680n } };
+    expect(await contract.payoutAddressOf(visit, WORKER)).toBe(WORKER_ENTERPRISE);
   });
 });

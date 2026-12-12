@@ -1,7 +1,7 @@
 // The accounts connected in this browser: public data only (address and
-// payment key hash), kept in localStorage. They let the funder pick a worker or
-// a verifier, and let payouts go to an account's own address (with its stake
-// key), which the wallet shows, rather than the key's enterprise address.
+// payment key hash), kept in localStorage (per origin). They let the funder
+// pick a worker or a verifier. Payouts do not use them: the contract finds each
+// party's full address in the chain's history (payoutAddressOf).
 
 export type KnownAccount = { address: string; key: string; lastSeen: number };
 
@@ -22,9 +22,4 @@ export function rememberAccount(address: string, key: string): KnownAccount[] {
   const list = [{ address, key, lastSeen: Date.now() }, ...rest].slice(0, MAX);
   localStorage.setItem(STORAGE, JSON.stringify(list));
   return list;
-}
-
-/** The address to pay a key at: a connected account's, else undefined (enterprise). */
-export function addressFor(key: string, accounts: KnownAccount[]): string | undefined {
-  return accounts.find((a) => a.key === key)?.address;
 }

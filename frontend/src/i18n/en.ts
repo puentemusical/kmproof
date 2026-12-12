@@ -61,6 +61,8 @@ export const en = {
       "The wallet is on mainnet. Switch it to the Preprod testnet and connect again.",
     accountChanged: "The wallet's account changed. Data reloaded for the new account.",
     declined: "The wallet did not grant access.",
+    oneAccountPerSite:
+      "Lace authorizes one account per site. To act in another role, open the app at the other address (http://localhost:3000 or http://127.0.0.1:3000), or revoke this site in Lace → Settings → Authorized DApps and connect again.",
     you: "you",
   },
 
@@ -209,14 +211,22 @@ export const en = {
       "The transaction is valid for about 3 minutes. If the wallet takes longer, build it again.",
     sign: "Sign with wallet",
     assign: (total: string, worker: string) => `You lock ${total} for worker ${worker}.`,
+    assignTerms: (km: string, rate: string, deadline: string) =>
+      `${km} km in total at ${rate} per km, until ${deadline}.`,
+    destinationsTitle: "Destinations",
+    destinationLine: (code: string, km: string, verifier: string) =>
+      `${code} · ${km} km round trip · verifier ${verifier}`,
     register: (code: string, amount: string, deposit: string) =>
       `A visit to ${code} reserves ${amount} from the allowance. You add a ${deposit} deposit, returned whatever the outcome.`,
-    approve: (worker: string, total: string) => `Worker ${worker} receives ${total} (amount and deposit).`,
-    reject: (funder: string, amount: string, worker: string, deposit: string) =>
-      `Funder ${funder} receives ${amount} back; worker ${worker} receives the ${deposit} deposit back.`,
+    approve: (worker: string, total: string, address: string) =>
+      `Worker ${worker} receives ${total} (amount and deposit) at ${address}.`,
+    reject: (funder: string, amount: string, funderAddress: string, worker: string, deposit: string, workerAddress: string) =>
+      `Funder ${funder} receives ${amount} back at ${funderAddress}; worker ${worker} receives the ${deposit} deposit back at ${workerAddress}.`,
     reclaimAllowance: (total: string) => `You recover the ${total} left in the allowance.`,
-    reclaimVisit: (amount: string, deposit: string) =>
-      `You recover ${amount}; the worker receives the ${deposit} deposit back.`,
+    reclaimVisit: (amount: string, deposit: string, workerAddress: string) =>
+      `You recover ${amount}; the worker receives the ${deposit} deposit back at ${workerAddress}.`,
+    payoutNote:
+      "Payments go to the address each party used on chain (stake key included), so their wallet shows them.",
   },
 
   tx: {
@@ -227,6 +237,8 @@ export const en = {
     confirming: "Waiting for confirmation",
     confirmed: "Confirmed",
     failed: "Failed",
+    cancelled: "Cancelled",
+    cancelledNote: "Cancelled in the wallet; nothing was submitted.",
     hash: "Transaction hash",
     busy: "Another transaction is in progress.",
     labels: {
@@ -243,7 +255,7 @@ export const en = {
     funds:
       "The wallet does not hold enough tADA for this transaction (amount, fee and change). Fund this account from the preprod faucet or another account.",
     collateral:
-      "The transaction's collateral could not be set up. The app needs a UTxO of this account holding only ADA, at least 5 tADA: send one to this account and try again.",
+      "The transaction's collateral could not be set up. The app needs a UTxO of this account holding only ADA, at least 2 tADA: send one to this account and try again.",
     expired: "The transaction expired before it was submitted. Build it again.",
     paused: "The protocol is paused: this action is disabled until it resumes.",
     generic: (message: string) => `The transaction failed: ${message}`,
@@ -258,7 +270,7 @@ export const en = {
     missing: "None available",
     missingTitle: "No collateral available for script transactions",
     missingBody:
-      "Registering, approving, rejecting and reclaiming run the script, so they need collateral: a UTxO of this account holding only ADA, at least 5 tADA. Send 5 tADA or more to this account (from another account or the preprod faucet), then press Refresh. The wallet's own collateral setting is not needed.",
+      "Registering, approving, rejecting and reclaiming run the script, so they need collateral: a UTxO of this account holding only ADA, at least 2 tADA. Send 2 tADA or more to this account (from another account or the preprod faucet), then press Refresh. The wallet's own collateral setting is not needed.",
     review: (atStake: string, utxo: string) =>
       `${atStake} at stake from a ${utxo} UTxO; the rest comes back in a collateral return. Forfeited only if a script fails, and the scripts were evaluated before signing.`,
   },

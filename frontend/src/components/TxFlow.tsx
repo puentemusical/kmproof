@@ -6,7 +6,7 @@ import { createContext, type ReactNode, useCallback, useContext, useEffect, useR
 import { useT } from "@/i18n";
 import type { Messages } from "@/i18n";
 import { type Chain, EXPLORER_TX, waitForTx } from "@/lib/chain";
-import { describeError } from "@/lib/errors";
+import { describeError, isDeclined } from "@/lib/errors";
 import { formatAda } from "@/lib/format";
 
 // Every action goes through the same steps: build (no signature yet), review
@@ -14,7 +14,15 @@ import { formatAda } from "@/lib/format";
 // has it. The receipts list keeps each transaction's hash and explorer link.
 
 export type TxLabel = keyof Messages["tx"]["labels"];
-type Phase = "building" | "review" | "signing" | "submitting" | "confirming" | "confirmed" | "failed";
+type Phase =
+  | "building"
+  | "review"
+  | "signing"
+  | "submitting"
+  | "confirming"
+  | "confirmed"
+  | "cancelled"
+  | "failed";
 
 type Receipt = { id: number; label: TxLabel; subject: string; phase: Phase; txHash?: string; error?: string };
 
@@ -25,6 +33,8 @@ type Request = {
   build: () => Promise<BuiltTx>;
   /** The effects to review, from the built transaction. */
   effects: (built: BuiltTx) => string[];
+  /** Called once the chain has the transaction (e.g. to clear a form). */
+  onConfirmed?: () => void;
 };
 
 type Flow = { busy: boolean; run: (request: Request) => void };
@@ -85,9 +95,12 @@ export function TxFlowProvider({
       update(id, { phase: "confirming", txHash: built.txHash });
       await waitForTx(chain, built.txHash);
       update(id, { phase: "confirmed" });
+      request.onConfirmed?.();
       onConfirmed();
     } catch (err) {
-      update(id, { phase: "failed", error: describeError(err, t) });
+      // Cancelling in the wallet is a choice, not a failure.
+      if (isDeclined(err)) update(id, { phase: "cancelled" });
+      else update(id, { phase: "failed", error: describeError(err, t) });
     } finally {
       setBusy(false);
     }
@@ -104,6 +117,11 @@ export function TxFlowProvider({
           built={review.built}
           error={review.error}
           effects={review.built ? review.request.effects(review.built) : []}
+          payoutNote={
+            review.request.label === "approve" ||
+            review.request.label === "reject" ||
+            review.request.label === "reclaim"
+          }
           onCancel={cancel}
           onSign={sign}
         />
@@ -118,6 +136,7 @@ function ReviewDialog(props: {
   built?: BuiltTx;
   error?: string;
   effects: string[];
+  payoutNote: boolean;
   onCancel: () => void;
   onSign: () => void;
 }) {
@@ -162,6 +181,7 @@ function ReviewDialog(props: {
               </dl>
             )}
             <p className="hint">{t.review.validity}</p>
+            {props.payoutNote && <p className="hint">{t.review.payoutNote}</p>}
           </>
         )}
       </div>
@@ -186,6 +206,7 @@ const PHASE_BADGE: Record<Phase, string> = {
   submitting: "badge-info",
   confirming: "badge-info",
   confirmed: "badge-ok",
+  cancelled: "badge-muted",
   failed: "badge-danger",
 };
 
@@ -198,6 +219,7 @@ function Receipts({ receipts }: { receipts: Receipt[] }) {
     submitting: t.tx.submitting,
     confirming: t.tx.confirming,
     confirmed: t.tx.confirmed,
+    cancelled: t.tx.cancelled,
     failed: t.tx.failed,
   };
   return (
@@ -221,6 +243,7 @@ function Receipts({ receipts }: { receipts: Receipt[] }) {
                 </a>
               </div>
             )}
+            {r.phase === "cancelled" && <p className="small muted">{t.tx.cancelledNote}</p>}
             {r.error && <p className="alert alert-error">{r.error}</p>}
           </li>
         ))}

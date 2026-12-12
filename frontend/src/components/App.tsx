@@ -341,6 +341,7 @@ function Ledger({ chain }: { chain: Chain }) {
             <div>
               <h2>{t.wallet.connectTitle}</h2>
               <p className="hint">{t.wallet.connectBody}</p>
+              <p className="hint">{t.wallet.oneAccountPerSite}</p>
             </div>
           </div>
           {wallets.length === 0 ? (
@@ -413,6 +414,7 @@ function Ledger({ chain }: { chain: Chain }) {
           <button type="button" className="btn btn-ghost btn-small" onClick={disconnect}>
             {t.wallet.disconnect}
           </button>
+          <p className="hint account-hint">{t.wallet.oneAccountPerSite}</p>
         </section>
       )}
 

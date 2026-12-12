@@ -214,6 +214,10 @@ p {
   gap: 12px;
 }
 
+.account-hint {
+  flex-basis: 100%;
+  margin-top: 0;
+}
 .account {
   display: flex;
   justify-content: space-between;

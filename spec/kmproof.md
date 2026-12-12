@@ -196,6 +196,15 @@ the deadline" checks use the lower bound. Bounds must be finite, so off-chain
 builders always set both bounds on Register, Approve and Reject, and the lower
 bound on Reclaim, and keep the ranges short.
 
+Payout addresses (off-chain only; the validator does not change): since
+payments are checked by payment credential, any address of the key is valid.
+Builders pay the worker and the funder at the full address (with stake
+credential) that key spent from on chain, so wallets that hide enterprise
+addresses show the payment: the worker's from the inputs of the Register visit
+that created the `Visit`, the funder's from the inputs of the Assign at the
+start of the allowance's chain. When none is found, they pay the key's
+enterprise address.
+
 ## Invariants
 
 1. Funds leave the script only with the signature required by the redeemer.
