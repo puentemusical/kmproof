@@ -1,197 +1,203 @@
-# kmproof
+# KmProof
 
-**Verifiable field-work reimbursements on Cardano.** A funder locks a period
-allowance for a worker; each visit the worker registers is paid only when the
-verifier at the destination co-signs it. The full protocol (actors, datums,
-rules, attacks, known limits) is in [`spec/kmproof.md`](spec/kmproof.md).
+**Verifiable mileage reimbursements for field staff, on Cardano.** A funder
+locks a period allowance for a worker. Each trip is paid only when the verifier
+at the destination confirms the visit on site. This reduces reimbursement fraud
+and makes every payment auditable. It does not eliminate fraud: see
+[Known limits](SECURITY.md#known-limits).
 
-| Transaction | Who signs | What happens |
+## Problem, customer and business model
+
+**Problem.** Organizations with field staff (inspectors, school supervisors,
+technicians, NGO field teams) reimburse travel from self-reported claims:
+kilometres driven and places visited. Nobody can check those claims at scale.
+Padded distances and visits that never happened are hard to detect and costly
+to audit afterwards.
+
+**Customer.** The customer is whoever pays the reimbursements: a company, a
+public agency or an NGO. In the protocol this party is the **funder**. Workers
+and verifiers use the app but do not pay for it.
+
+**Business model.**
+- **SaaS subscription** per organization: the off-chain tooling around the
+  contract, meaning the roster of workers, destinations and verifiers,
+  allowance assignment, and reports for audit and accounting.
+- **An on-chain fee** on each payment the contract releases. This is planned:
+  the deployed validator does not charge a fee yet.
+
+**Roadmap.**
+1. **Stablecoin payments** instead of ADA, so a reimbursement keeps its value.
+2. **Fiat mode.** The contract records the approval as an approval token and
+   does not move the money; the organization pays in fiat through its usual
+   payroll.
+3. **Multisig funder**, so that no single person controls an organization's
+   allowances.
+4. **A real pilot** with one organization and its field staff.
+
+## How it works
+
+| Role | Who | Signs |
 |---|---|---|
-| Assign allowance | Funder | Locks `km_total * rate` (plus a min-ADA reserve) with the destinations, their distance and their verifier. |
-| Register visit | Worker | Splits the allowance: the rest continues, a `Visit` reserves `km * rate` plus the worker's min-ADA deposit. The km come from the allowance, never from the worker. |
-| Approve | Verifier | Pays the trip and the deposit to the worker. |
-| Reject | Verifier | Returns the trip to the funder and the deposit to the worker. |
-| Reclaim | Funder | After the deadline, takes back what is left (a visit's deposit still goes to the worker). |
+| **Funder** | The paying organization | Assign, Reclaim |
+| **Worker** | The person who travels | Register |
+| **Verifier** | Someone at the destination, one per destination | Approve, Reject |
 
-Generated with [cardano-init](https://github.com/input-output-hk/cardano-init);
-the generated gift-card example has been replaced by KmProof.
+**Assign → Register → Approve / Reject → Reclaim**
 
-**Try it:** `just frontend` serves the web app against preprod on
-<http://127.0.0.1:3000> (see [Frontend](#frontend-nextjs)). Evidence of a real
-cycle on preprod, with every transaction linked: [`docs/preprod-run.md`](docs/preprod-run.md).
+1. **Assign.** The funder locks an allowance at the script address. The
+   allowance holds `km_total × rate` lovelace plus a min-ADA reserve. Its
+   datum lists the worker, the destinations with their round-trip km and
+   verifier, the rate, and the period.
+2. **Register.** The worker registers a visit to a destination. The allowance
+   is split in two: the rest of the allowance continues, and a visit output
+   reserves `km × rate`. The km come from the allowance, never from the
+   worker.
+3. **Approve or Reject.** That destination's verifier decides the visit.
+   - **Approve:** the worker is paid.
+   - **Reject:** the amount goes back to the funder.
 
-## Architecture
+   In both cases the worker gets back the min-ADA deposit they locked with the
+   visit.
+4. **Reclaim.** After the deadline, the funder takes back whatever is left.
+
+All of this is enforced by one Plutus V3 spending validator, `kmproof`
+(Aiken), which guards both kinds of UTxO. Its rules are listed in
+[SECURITY.md](SECURITY.md#on-chain-rules), and the full protocol is in
+[`spec/kmproof.md`](spec/kmproof.md).
+
+**Pause.** An admin can pause the protocol through a **Settings** instance
+from IOG's [contracts-library](https://github.com/input-output-hk/contracts-library)
+(beta). While its `pause_protocol` flag is true, Register and Approve fail.
+**Reject and Reclaim never read Settings, so a pause can never lock funds.**
+The validator takes the Settings NFT as its parameters, so the script address
+is bound to one Settings instance.
+
+## Deployment on preprod
+
+| | |
+|---|---|
+| kmproof script address | [`addr_test1wqh7afwykn744nccat4a83jct4ueas4eesan0qy82ph2rfcwpdp6j`](https://preprod.cardanoscan.io/address/addr_test1wqh7afwykn744nccat4a83jct4ueas4eesan0qy82ph2rfcwpdp6j) |
+| kmproof script hash | `2feea5c4b4fd5acf18eaebd3c6585d799ec2b9cc3b378087506ea1a7` (Plutus V3, Aiken v1.1.24) |
+| Settings policy id | [`ce86751521a5fcdcb504f3de87f7d37f29d9637cd631b0b1d2d75435`](https://preprod.cardanoscan.io/tokenPolicy/ce86751521a5fcdcb504f3de87f7d37f29d9637cd631b0b1d2d75435) |
+| Settings token name | `settings` (hex `73657474696e6773`) |
+| Settings address | [`addr_test1wr8gvag4yxjleh94qneaaplh6dljnktr0ntrrv936tt4gdghz60mp`](https://preprod.cardanoscan.io/address/addr_test1wr8gvag4yxjleh94qneaaplh6dljnktr0ntrrv936tt4gdghz60mp) |
+| Settings launch tx | [`d75e9c85c0934cde5b0828330a821b253007bf2fc1f3cf6bf277467a1b76fd13`](https://preprod.cardanoscan.io/transaction/d75e9c85c0934cde5b0828330a821b253007bf2fc1f3cf6bf277467a1b76fd13) (2026-12-11) |
+
+The Settings deployment is committed in
+[`off-chain/settings.json`](off-chain/settings.json). The app compiles the
+validator from source and checks that the address it computes matches the
+address above.
+
+## Evidence
+
+- [`docs/preprod-run.md`](docs/preprod-run.md): a full cycle run from the
+  command line on 2026-12-11 (assign, register two visits, approve one, reject
+  the other), and the reclaims after the deadline.
+- [`docs/preprod-attacks.md`](docs/preprod-attacks.md): six cheating
+  transactions, built by hand and sent without local evaluation, all refused
+  by the validator on preprod, plus the honest cycle around them that
+  confirmed.
+- Transactions made from the web app with Lace on 2026-12-12:
+
+| Step | Transaction |
+|---|---|
+| Assign | [`555a4431f560342667702c5a4f39636d0672c1ca3f0f5848368e856bf5e94424`](https://preprod.cardanoscan.io/transaction/555a4431f560342667702c5a4f39636d0672c1ca3f0f5848368e856bf5e94424) |
+| Register | [`b708224ebe7f28935c7400282c9a9ad0bc70de40eb1a25ec31fcc69d6026faa1`](https://preprod.cardanoscan.io/transaction/b708224ebe7f28935c7400282c9a9ad0bc70de40eb1a25ec31fcc69d6026faa1) |
+| Approve | [`1f7bbdc96c290603ff1b8c23fea2578b4025865e09df42460933f1baf34ec5a4`](https://preprod.cardanoscan.io/transaction/1f7bbdc96c290603ff1b8c23fea2578b4025865e09df42460933f1baf34ec5a4) |
+| Reject | [`519707a32adc7313b1a6fdc28aee395e3ee35d06e8070a9187ea3e3a2a46dab9`](https://preprod.cardanoscan.io/transaction/519707a32adc7313b1a6fdc28aee395e3ee35d06e8070a9187ea3e3a2a46dab9) |
+
+## Running it
+
+**Requirements:**
+- Node.js 22 or later.
+- [`just`](https://just.systems).
+- [Aiken](https://aiken-lang.org) v1.1.24. The version is pinned in
+  `on-chain/aiken.toml`; another version compiles another script, and so
+  another address.
+- For the devnet integration test only:
+  [Yaci DevKit](https://devkit.yaci.xyz) (`npm install -g @bloxbean/yaci-devkit`).
+  Without it, that step is skipped.
+
+```bash
+just build      # on-chain (writes blueprint/plutus.json), off-chain, frontend
+just test       # every component's tests, then the devnet integration test
+just frontend   # builds, then serves the app on http://127.0.0.1:3000 (preprod)
+```
+
+`just test` ends with the integration test on a local Yaci devnet. The
+**first run downloads about 720 MB** of devnet components, and the
+integration test takes **about 10 minutes**. `just build` and `just test` need
+no keys and no network.
+
+**Environment variables.** Only the names are listed here. Values go in
+git-ignored `.env.local` files, never in the committed root `.env`.
+
+| File | Variables | Used by |
+|---|---|---|
+| `frontend/.env.local` (copy `frontend/.env.example`) | `CHAIN_PROVIDER` (`demeter` or `blockfrost`), then `DEMETER_API_KEY` or `BLOCKFROST_PROJECT_ID` for preprod; `KMPROOF_EXPECTED_ADDRESS` (public, preset) | `just frontend` |
+| `off-chain/.env.local` (copy `off-chain/.env.example`) | `DEMETER_API_KEY`, `MNEMONIC` | the command-line scripts only: Settings and pause, preprod runs |
+| `.env` (committed, no secrets) | `CARDANO_NETWORK=preprod`; `INDEXER_URL` and the other connection variables, written by the devnet while it runs | every component |
+
+**Lace.** Switch Lace to **Preprod**. For a demo with one seed, use accounts 0,
+1 and 2 as funder, worker and verifier. **Lace authorizes one account per
+site**, so switching accounts in Lace does not change the account that a
+connected site sees. To act in a second role, open the app at its other
+address: `http://localhost:3000` and `http://127.0.0.1:3000` are different
+sites to Lace. Or revoke the site in Lace → Settings → Authorized DApps and
+connect again.
+
+In the app, every action is shown for review (amounts and fee) before the
+wallet signs it. After signing, the app shows the transaction hash with its
+Cardanoscan link. Script transactions need collateral. If the wallet has none
+set, the app picks an ADA-only UTxO of at least 2 tADA from the account.
+
+**Other commands**, run from `off-chain/`:
+
+| Command | What it does |
+|---|---|
+| `just settings-init` | Launch a Settings instance. |
+| `just pause` / `just unpause` | Change the pause flag. Each takes two transactions, about 3 minutes apart. |
+| `just preprod-smoke` | Re-run the evidence cycle on preprod. Sends real transactions; `--plan` only reads the chain. |
+| `just preprod-attack` | Re-run the attacks on preprod. Sends real transactions; `--plan` only reads the chain. |
+
+## Repository and tests
 
 ```
 kmproof/
-├── Justfile                    # Task orchestration
-├── AGENTS.md                   # Guidance for AI coding agents (CLAUDE.md imports it)
-├── on-chain/                   # Aiken
-├── off-chain/                  # MeshJS (TypeScript)
-├── devnet/                     # Yaci DevKit (TypeScript)
-├── frontend/                   # Next.js web app (TypeScript), against preprod
-├── blueprint/                  # CIP-57 Plutus blueprint (drop or build plutus.json here)
-├── spec/                       # Protocol specification (plain Markdown)
-└── README.md
+├── on-chain/     Aiken: validators/kmproof.ak, lib/kmproof/ (types, checks, fixtures)
+├── off-chain/    MeshJS library: KmProofContract (src/contract.ts), datum encoding,
+│                 Settings, command-line tools, preprod scripts
+├── frontend/     Next.js app (preprod, CIP-30 wallet, server-side provider proxy)
+├── devnet/       Yaci DevKit: local devnet and integration smoke test
+├── blueprint/    CIP-57 blueprint (plutus.json, written by the on-chain build)
+├── spec/         Protocol specification (kmproof.md)
+├── docs/         Evidence from preprod
+├── SECURITY.md   Threat model, rules, attacks, known limits
+└── Justfile      build / test / clean / frontend
 ```
 
-## Quick Start
+The components talk only through `blueprint/plutus.json` and the root `.env`.
+The one exception is the frontend: it imports `KmProofContract` from
+`off-chain/` instead of duplicating the transaction builders.
 
-```bash
-just build    # Build all components (on-chain first, so the blueprint exists)
-just test     # Build the blueprint, then run every component's tests in order
-just clean    # Remove build artifacts
-```
+| Component | Tests |
+|---|---|
+| on-chain | 73 Aiken tests:<br>• 15 that must succeed: one happy path per redeemer, plus edge cases<br>• 56 that must fail: the attacks T1–T19 of the spec, plus late reject<br>• 2 fixture consistency checks |
+| off-chain | 33 unit tests: 27 for the contract and datums, 6 for Settings |
+| off-chain on devnet | 5 integration tests: approve cycle, two visits, reject cycle, paused, reclaim after deadline. They run with `just test`. |
+| devnet | 1 smoke test: the chain is advancing, the faucet works, the blueprint loads |
+| frontend | 38 unit tests in 7 files: proxy allowlist, roles, formatting, collateral, errors, transaction review, keys |
 
-## Development
+## Origin
 
-`build`, `test`, and `clean` run from the top level. Some components also expose a long-running `dev` — a watch mode, a local devnet, or a REPL. Not every component has one (it's optional), so check with `just -f <dir>/Justfile --list` and run it directly, e.g. `just -f <dir>/Justfile dev`.
+The idea comes from the author's university final project: a permissioned
+Hyperledger Besu prototype for supervisors who visit schools. This
+implementation was written from scratch after the hackathon kickoff. It reuses
+no code from that project. The project skeleton (Justfiles, devnet wiring)
+was generated with [cardano-init](https://github.com/input-output-hk/cardano-init).
 
-When a component provisions a local devnet, its `dev` writes the connection details into `.env` and the off-chain component connects to it automatically; with no local devnet it falls back to Demeter's Blockfrost-compatible API (needs `DEMETER_API_KEY`). You never wire this by hand — it follows the presence of `INDEXER_URL` in `.env`.
+## Team
 
-## On-chain: Aiken
+Ramón Diego A. Benitez.
 
-The `on-chain/` directory contains the `kmproof` spending validator
-(`validators/kmproof.ak`), its types and checks (`lib/kmproof/`), and its tests:
-a happy path per redeemer plus the attacks T1-T19 from the spec.
-
-```bash
-just build-on-chain
-just test-on-chain
-```
-
-## Off-chain: MeshJS
-
-The `off-chain/` directory is an importable TypeScript library:
-`KmProofContract` (`src/contract.ts`) builds every transaction in the table
-above, and `src/datum.ts` encodes the datums and redeemers. Its integration
-test (`src/contract.integration.test.ts`) runs the approve, reject, two-visit,
-paused and reclaim-after-deadline cycles on a local devnet, one wallet per actor.
-
-```bash
-just build-off-chain
-just test-off-chain
-```
-
-## contracts-library (beta)
-
-An **admin** can pause KmProof through a **Settings** instance from IOG's [contracts-library](https://github.com/input-output-hk/contracts-library): while its `pause_protocol` flag is `true`, visits cannot be registered or approved. Rejecting and reclaiming never read Settings, so a pause can never lock funds. The `kmproof` validator takes the Settings NFT as parameters, so its script address is bound to one Settings instance. The Settings validator ships precompiled in `@contracts-library/meshjs`, so it isn't in `blueprint/plutus.json`. Drive it from the off-chain component:
-
-```bash
-just -f off-chain/Justfile settings-init          # launch Settings (unpaused); saves settings.json
-just -f off-chain/Justfile pause                  # register and approve now fail
-just -f off-chain/Justfile unpause
-just -f off-chain/Justfile dev                    # status: blueprint, kmproof address, pause flag
-```
-
-Each Settings change takes two transactions (propose, then apply once the
-proposal's validity window has closed, about 3 minutes).
-
-The library is pre-release and not audited: its behavior and script hashes may change between v0.x versions.
-
-## Frontend: Next.js
-
-`frontend/` is the KmProof web app: connect a CIP-30 wallet (Lace), and the app
-detects your role from the allowances and visits on chain that name your key.
-
-- **Funder:** assign an allowance (worker, destinations with their round-trip
-  km and verifier, rate, period), follow allowances and visits, reclaim after
-  the deadline.
-- **Worker:** see your allowances, register a visit by choosing a destination,
-  follow your visits and history.
-- **Verifier:** decide the visits to your destinations: Approve and Reject,
-  side by side, with the same weight.
-
-Every action is built first and reviewed (exact amounts and fee) before the
-wallet signs; after it, the app shows the transaction hash with its
-[Cardanoscan](https://preprod.cardanoscan.io) link. The protocol's pause state
-(Settings) is always visible, and the actions a pause disables are greyed out.
-
-### Run it
-
-Needs Node 22, [`just`](https://just.systems) and [Aiken](https://aiken-lang.org)
-(the validator is compiled from source; the app checks that the address it
-computes matches the deployed one), plus a preprod provider key:
-
-```bash
-cp frontend/.env.example frontend/.env.local
-# set DEMETER_API_KEY (Demeter, preprod), or CHAIN_PROVIDER=blockfrost and
-# BLOCKFROST_PROJECT_ID (Blockfrost, preprod)
-just frontend        # builds everything, then serves http://127.0.0.1:3000
-```
-
-In Lace, switch to **Preprod**. For a demo with one seed, use accounts 0, 1
-and 2 as funder, worker and verifier. **Lace authorizes one account per site**,
-so switching accounts in Lace does not change the account a connected site
-sees. To act in another role, open the app at its other address
-(<http://localhost:3000> and <http://127.0.0.1:3000> are different sites to
-Lace), or revoke the site in Lace → Settings → Authorized DApps and connect
-again.
-
-**Payments land where the wallet shows them.** Approve, Reject and Reclaim pay
-the worker and the funder at the full address (stake key included) they used
-on chain: the worker's, from the inputs of the RegisterVisit that created the
-visit; the funder's, from the inputs of the Assign at the start of the
-allowance's chain (`KmProofContract.payoutAddressOf`). The validator checks
-payment keys only, so any address of the key is valid, but Lace does not show
-enterprise addresses (key only), the fallback when no address is found.
-
-**Collateral needs no wallet setting.** Registering, approving, rejecting and
-reclaiming run the script, so they put up collateral. The app uses the
-wallet's own collateral when it has one (CIP-30 `getCollateral`); otherwise it
-picks a UTxO of the account that holds only ADA and at least 2 tADA, with a
-collateral return, so only about 0.5 tADA is at stake, and only if a script
-failed (the builder evaluates them before signing). That UTxO is kept out of
-the transaction's inputs when the others can pay, so the same one serves
-every operation. The account card shows which UTxO; if there is none, the app
-says so: send 2 tADA or more to that account (`frontend/src/lib/collateral.ts`;
-off-chain, `BuildOptions.collateral`).
-
-### How the key stays on the server
-
-The browser never talks to the provider. Mesh's `BlockfrostProvider` in the
-browser points at the app's own `/api/chain` route; that route
-(`frontend/src/app/api/chain/[...path]/route.ts`) adds the key from
-`frontend/.env.local` on the server and forwards the request. It forwards only
-the Blockfrost endpoints the builders use (an allowlist, unit-tested), passes no
-client header or cookie on, strips provider URLs from errors, answers only
-loopback hosts and same-origin posts, and the server listens on `127.0.0.1`
-only. `frontend/src/server/` is `server-only`, so importing it from browser code
-fails the build; after every build, `scripts/check-bundle.mjs` fails if the key
-or the Demeter hostname appears in `.next/static`. No variable uses the
-`NEXT_PUBLIC_` prefix, and `just check-secrets` fails if one names a key.
-
-The transaction builders are not duplicated: the app imports
-`KmProofContract` from the off-chain library (`kmproof-off-chain`, a `file:`
-dependency on `off-chain/`), and signs with the CIP-30 wallet directly. All UI
-text lives in one file, [`frontend/src/i18n/en.ts`](frontend/src/i18n/en.ts),
-ready for more languages.
-
-## Devnet: Yaci DevKit
-
-The `devnet/` directory runs a local throwaway chain via Yaci DevKit. `just test-integration` spins it up, runs a smoke test and the off-chain KmProof integration test against it, and tears it down (the first run downloads ~720 MB of devnet components); `just -f devnet/Justfile dev` starts a persistent devnet that off-chain components connect to automatically (via `.env`).
-
-```bash
-just test-integration
-```
-
-## Network
-
-The active network is controlled by a single variable — `CARDANO_NETWORK` in [`.env`](.env) — which every component reads at runtime. This project targets **preprod**:
-
-```bash
-CARDANO_NETWORK=preprod
-```
-To target a different network, edit that one line to `preview`, `preprod`, or `mainnet` and re-run your component's `just` task. A Settings deployment (`off-chain/settings.json`) belongs to one network: after switching, launch a new one with `just -f off-chain/Justfile settings-init`.
-
-### Secrets
-
-The root `.env` is **committed** (it is the shared connection seam), so it must never hold a secret. Public networks need a [Demeter](https://demeter.run) API key for that network (`DEMETER_API_KEY`), and the CLI needs a wallet mnemonic (`MNEMONIC`). Put both in **`off-chain/.env.local`**, which is gitignored:
-
-```bash
-cp off-chain/.env.example off-chain/.env.local   # then fill in DEMETER_API_KEY and MNEMONIC
-```
-
-The web app needs only a provider key, in **`frontend/.env.local`** (also gitignored, see [Frontend](#frontend-nextjs)); it never needs a mnemonic: the wallet signs.
-
-Exported environment variables work too, and take precedence over every file. `just build` (and `just frontend`) refuses to run if the root `.env` or an `.env.example` gives `DEMETER_API_KEY`, `BLOCKFROST_PROJECT_ID` or `MNEMONIC` a value, if git tracks an `.env.local`, or if a `NEXT_PUBLIC_` variable names a key (`just check-secrets`). Neither is needed by `just build` or `just test`: the unit tests need no network, and the integration test runs on the local devnet. Demeter's key travels in the API's hostname, so check logs and error messages for it before sharing them. While a local devnet has written `INDEXER_URL` into `.env`, the devnet is used instead of Demeter; `just -f devnet/Justfile clean` blanks it.
+Claude Code was used as a development assistant.
