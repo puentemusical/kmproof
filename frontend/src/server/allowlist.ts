@@ -16,31 +16,40 @@ type Rule = {
 const HEX = "[0-9a-f]";
 const BECH32_ADDR = "addr_test1[0-9a-z]{20,120}";
 
+// Each rule names who makes the call. Nothing else is forwarded: the builders
+// evaluate scripts locally (no utils/txs/evaluate), and read no scripts,
+// assets, genesis or past epochs. A call missing here is refused with a 404
+// and logged by the route ("not allowed: ...").
 const RULES: Rule[] = [
+  // Wallet and script UTxOs; Settings UTxO by its NFT (findSettingsUtxo).
   { method: "GET", path: new RegExp(`^addresses/${BECH32_ADDR}/utxos(/${HEX}{56,120})?$`) },
+  // Activity at the script address (recentActivity).
   { method: "GET", path: new RegExp(`^addresses/${BECH32_ADDR}/transactions$`) },
+  // Confirmation (waitForTx), inputs of a creating tx (trustedUtxos,
+  // payoutAddressOf), and inputs the local evaluator resolves.
   { method: "GET", path: new RegExp(`^txs/${HEX}{64}(/utxos)?$`) },
-  { method: "GET", path: /^epochs\/(latest|\d{1,6})\/parameters$/ },
-  { method: "GET", path: new RegExp(`^blocks/(latest|${HEX}{64})$`) },
-  { method: "GET", path: new RegExp(`^scripts/${HEX}{56}(/cbor|/json)?$`) },
-  { method: "GET", path: new RegExp(`^assets/${HEX}{56,120}(/addresses)?$`) },
-  { method: "GET", path: /^genesis$/ },
+  // Protocol parameters (TxBuilder) and the chain's time (chainNow).
+  { method: "GET", path: /^epochs\/latest\/parameters$/ },
+  { method: "GET", path: /^blocks\/latest$/ },
+  // Submit: one signed transaction, CBOR, at most 16 KiB (the protocol's
+  // maximum transaction size) plus room.
   {
     method: "POST",
     path: /^tx\/submit$/,
     contentTypes: ["application/cbor"],
-    maxBody: 64 * 1024,
-  },
-  {
-    method: "POST",
-    path: /^utils\/txs\/evaluate(\/utxos)?$/,
-    contentTypes: ["application/json", "application/cbor"],
-    maxBody: 512 * 1024,
+    maxBody: 32 * 1024,
   },
 ];
 
-/** Query parameters a forwarded GET may carry (Blockfrost pagination). */
-const QUERY_KEYS = new Set(["page", "count", "order"]);
+/**
+ * Query parameters a forwarded GET may carry (Blockfrost pagination), and
+ * the values each accepts.
+ */
+const QUERY: Record<string, RegExp> = {
+  page: /^[1-9][0-9]{0,3}$/,
+  count: /^([1-9]|[1-9][0-9]|100)$/,
+  order: /^(asc|desc)$/,
+};
 
 export type Allowed =
   | { ok: true; path: string; query: string; maxBody?: number; contentType?: string }
@@ -65,7 +74,7 @@ export function allow(
 
   const query = new URLSearchParams();
   for (const [key, value] of search) {
-    if (!QUERY_KEYS.has(key) || !/^[a-z0-9]{1,8}$/.test(value)) {
+    if (!Object.hasOwn(QUERY, key) || !QUERY[key]!.test(value) || query.has(key)) {
       return { ok: false, status: 400, reason: `query not allowed: ${key}` };
     }
     query.set(key, value);
@@ -81,17 +90,51 @@ export function allow(
   return { ok: true, path, query: query.toString() };
 }
 
-/** Whether a request comes from this app: a loopback host, same-origin POST. */
+/**
+ * The hosts this app is served at: loopback (`just frontend`), the hosts in
+ * KMPROOF_ALLOWED_HOSTS (comma-separated, e.g. a custom domain), and on Vercel
+ * the deployment's own hosts, from its system environment variables.
+ */
+export function allowedHosts(env: NodeJS.ProcessEnv = process.env): Set<string> {
+  const hosts = new Set<string>();
+  const add = (value: string | undefined) => {
+    for (const h of (value ?? "").split(",")) {
+      const host = h.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+      if (host) hosts.add(host);
+    }
+  };
+  add(env.KMPROOF_ALLOWED_HOSTS);
+  add(env.VERCEL_PROJECT_PRODUCTION_URL);
+  add(env.VERCEL_BRANCH_URL);
+  add(env.VERCEL_URL);
+  return hosts;
+}
+
+const LOOPBACK = /^(127\.0\.0\.1|localhost)(:\d+)?$/;
+
+/**
+ * Whether a request comes from this app's own pages:
+ * - its Host is one this app is served at (blocks DNS rebinding);
+ * - a browser's `Sec-Fetch-Site`, when sent, says same-origin, so another
+ *   site's page cannot use the proxy through its visitors' browsers;
+ * - a POST carries an Origin equal to the Host.
+ * A client outside a browser can forge these headers: the allowlist and the
+ * rate limit are what hold for it.
+ */
 export function fromThisApp(
   method: string,
   host: string | null,
   origin: string | null,
+  fetchSite: string | null = null,
+  hosts: Set<string> = allowedHosts(),
 ): boolean {
-  if (!host || !/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(host)) return false;
+  const h = (host ?? "").toLowerCase();
+  if (!h || !(LOOPBACK.test(h) || hosts.has(h))) return false;
+  if (fetchSite !== null && fetchSite !== "same-origin") return false;
   if (method !== "POST") return true;
   if (!origin) return false;
   try {
-    return new URL(origin).host === host;
+    return new URL(origin).host.toLowerCase() === h;
   } catch {
     return false;
   }

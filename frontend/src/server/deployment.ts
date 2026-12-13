@@ -1,7 +1,9 @@
 import "server-only";
 
-import { readFileSync } from "node:fs";
-import path from "node:path";
+// The Settings deployment is bundled into the server build: a hosted
+// deployment (Vercel) does not ship files from outside frontend/ to its
+// functions. Rebuild after `just settings-init`.
+import settingsJson from "../../../off-chain/settings.json";
 
 // What the browser needs to bind to the deployed instance, all public: the
 // Settings deployment (off-chain/settings.json, committed) and the address the
@@ -20,11 +22,13 @@ export type PublicConfig = {
   providerConfigured: boolean;
 };
 
-export function readDeployment(): SettingsDeploymentJson | null {
-  const file = path.join(process.cwd(), "..", "off-chain", "settings.json");
-  try {
-    return JSON.parse(readFileSync(file, "utf-8")) as SettingsDeploymentJson;
-  } catch {
-    return null;
-  }
+/** The deployment, or null when settings.json does not have its shape. */
+export function readDeployment(json: unknown = settingsJson): SettingsDeploymentJson | null {
+  const d = json as Partial<SettingsDeploymentJson> | null;
+  const ok =
+    typeof d?.seedUtxo?.txHash === "string" &&
+    typeof d.seedUtxo.outputIndex === "number" &&
+    typeof d.authKeyHash === "string" &&
+    typeof d.applyDelay === "number";
+  return ok ? (d as SettingsDeploymentJson) : null;
 }

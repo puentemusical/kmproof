@@ -92,12 +92,24 @@ In every case:
 
 ## Off-chain measures
 
-- **The provider key stays on the server.** The browser talks only to the
-  app's `/api/chain` route. That route adds the key on the server, and
-  forwards only an allowlist of Blockfrost endpoints (unit-tested). It passes
-  on no client headers or cookies, and removes provider URLs and the key from
-  errors. It answers only loopback hosts and same-origin requests, and the
-  server listens on `127.0.0.1`.
+- **The provider key stays on the server.** The key lives in server
+  environment variables only (`frontend/.env.local`, or the hosting
+  provider's settings). The browser talks only to the app's `/api/chain`
+  route, which adds the key on the server and enforces the following
+  (`frontend/src/server/`, unit-tested):
+  - It forwards only the Blockfrost endpoints and methods the app calls:
+    five GET paths and `POST tx/submit`, with pagination parameters only.
+  - It passes on no client headers or cookies, and removes provider URLs and
+    the key from responses and logs.
+  - It answers only the hosts the app is served at: loopback, the Vercel
+    deployment's own hosts, and `KMPROOF_ALLOWED_HOSTS`.
+  - It refuses browser requests from another site (`Sec-Fetch-Site`), and any
+    POST whose `Origin` is not the app's.
+  - It allows at most 600 reads and 10 submits per minute per client IP. The
+    counts are kept per server instance.
+  - A submit body is capped at 32 KiB, and the proxy stops reading past it.
+
+  Locally, `just frontend` listens on `127.0.0.1` only.
 - **Server code cannot reach the browser.** Code in `frontend/src/server/` is
   marked `server-only`, so importing it from browser code fails the build.
 - **`check-bundle`.** After every frontend build,

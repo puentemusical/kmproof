@@ -138,6 +138,15 @@ git-ignored `.env.local` files, never in the committed root `.env`.
 | `off-chain/.env.local` (copy `off-chain/.env.example`) | `DEMETER_API_KEY`, `MNEMONIC` | the command-line scripts only: Settings and pause, preprod runs |
 | `.env` (committed, no secrets) | `CARDANO_NETWORK=preprod`; `INDEXER_URL` and the other connection variables, written by the devnet while it runs | every component |
 
+**Hosted on Vercel.** Project settings:
+- **Framework:** Next.js.
+- **Root Directory:** `frontend`, with files outside it included in the
+  build (the default).
+- **Build Command:** `sh scripts/vercel-build.sh`. It downloads Aiken v1.1.24
+  (checksum verified), builds the blueprint and the off-chain library, then
+  the app.
+- **Environment variables:** the same as `frontend/.env.local`.
+
 **Lace.** Switch Lace to **Preprod**. For a demo with one seed, use accounts 0,
 1 and 2 as funder, worker and verifier. **Lace authorizes one account per
 site**, so switching accounts in Lace does not change the account that a
@@ -186,7 +195,7 @@ The one exception is the frontend: it imports `KmProofContract` from
 | off-chain | 33 unit tests: 27 for the contract and datums, 6 for Settings |
 | off-chain on devnet | 5 integration tests: approve cycle, two visits, reject cycle, paused, reclaim after deadline. They run with `just test`. |
 | devnet | 1 smoke test: the chain is advancing, the faucet works, the blueprint loads |
-| frontend | 38 unit tests in 7 files: proxy allowlist, roles, formatting, collateral, errors, transaction review, keys |
+| frontend | 44 unit tests in 8 files: proxy allowlist and rate limit, roles, formatting, collateral, errors, transaction review, keys |
 
 ## Origin
 
