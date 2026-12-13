@@ -52,5 +52,16 @@ unpause: _install
 preprod-smoke *args: _install
     npx tsx scripts/preprod-smoke.ts {{args}}
 
+# Attacks on the live validator (../docs/preprod-attacks.md): cheating
+# transactions built by hand and sent WITHOUT local evaluation, which the node
+# must refuse with the script's failure, around an honest cycle (fund accounts
+# 1 and 2, assign, register two visits, approve, reject, return what the run
+# left them (their earlier balance stays), reclaim after
+# the ~15-minute deadline). Submits real transactions from the MNEMONIC wallet.
+# `--plan` only reads the chain; `--no-reclaim` skips waiting for the deadline.
+# With INDEXER_URL set it runs on the local devnet instead.
+preprod-attack *args: _install
+    npx tsx scripts/preprod-attack.ts {{args}}
+
 clean:
     @rm -rf node_modules dist

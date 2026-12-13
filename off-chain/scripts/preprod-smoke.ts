@@ -82,16 +82,21 @@ const EXPLORER = "https://preprod.cardanoscan.io/transaction/";
 
 // --- Redaction ----------------------------------------------------------------
 
-/** Remove the Demeter URL (the key is its hostname), the key and the mnemonic. */
+/**
+ * Remove the Demeter URL (the key is its hostname), the key, and the mnemonic:
+ * whole, or any run of three or more of its words. Single words are left
+ * alone: replacing them inside ordinary text mangles it and shows which
+ * words the seed holds.
+ */
 function redact(text: string): string {
-  let out = text.replace(/https?:\/\/[^\s"']*demeter\.run[^\s"']*/g, "<demeter-url>");
-  const mnemonic = (process.env.MNEMONIC ?? "").trim();
-  const secrets = [
-    process.env.DEMETER_API_KEY,
-    mnemonic,
-    ...mnemonic.split(/\s+/).filter((w) => w.length > 3),
-  ].filter((s): s is string => !!s && s.trim().length > 0);
-  for (const s of secrets) out = out.split(s).join("<redacted>");
+  let out = text.replace(/https?:\/\/[^\s"'\\]*demeter\.run[^\s"'\\]*/g, "<demeter-url>");
+  const key = (process.env.DEMETER_API_KEY ?? "").trim();
+  if (key !== "") out = out.split(key).join("<redacted>");
+  const words = (process.env.MNEMONIC ?? "").trim().split(/\s+/).filter((w) => w !== "");
+  if (words.length > 0) {
+    const word = `(?:${words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`;
+    out = out.replace(new RegExp(`\\b${word}(?:\\s+${word}){2,}\\b`, "gi"), "<redacted>");
+  }
   return out;
 }
 
