@@ -11,6 +11,7 @@ import { type Collateral, NoCollateralError, resolveCollateral } from "@/lib/col
 import { errorText } from "@/lib/errors";
 import { formatAda, formatTime } from "@/lib/format";
 import { keyHashOf } from "@/lib/keys";
+import { isLocalSite } from "@/lib/site";
 import { dataFor, type Role, rolesOf, visibleRoles } from "@/lib/roles";
 import { involves, type ActivityEvent } from "@/lib/txview";
 import {
@@ -103,6 +104,10 @@ type Wallet = { id: string; name: string; api: Cip30Api; address: string; key: s
 
 function Ledger({ chain }: { chain: Chain }) {
   const t = useT();
+  // The app renders in the browser only (ClientApp), so `window` is there.
+  const onePerSite = isLocalSite(window.location.hostname)
+    ? t.wallet.oneAccountPerSite.local
+    : t.wallet.oneAccountPerSite.hosted;
 
   // --- Chain state -----------------------------------------------------------
   const [settings, setSettings] = useState<SettingsState | null | undefined>(undefined);
@@ -341,7 +346,7 @@ function Ledger({ chain }: { chain: Chain }) {
             <div>
               <h2>{t.wallet.connectTitle}</h2>
               <p className="hint">{t.wallet.connectBody}</p>
-              <p className="hint">{t.wallet.oneAccountPerSite}</p>
+              <p className="hint">{onePerSite}</p>
             </div>
           </div>
           {wallets.length === 0 ? (
@@ -414,7 +419,7 @@ function Ledger({ chain }: { chain: Chain }) {
           <button type="button" className="btn btn-ghost btn-small" onClick={disconnect}>
             {t.wallet.disconnect}
           </button>
-          <p className="hint account-hint">{t.wallet.oneAccountPerSite}</p>
+          <p className="hint account-hint">{onePerSite}</p>
         </section>
       )}
 

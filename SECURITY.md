@@ -1,7 +1,8 @@
 # Security
 
 KmProof is a hackathon prototype. It is deployed on the **preprod testnet
-only** and has not been audited. The full protocol is in
+only**, with its web app at <https://kmproof.vercel.app>, and has not been
+audited. The full protocol is in
 [`spec/kmproof.md`](spec/kmproof.md).
 
 ## Threat model
@@ -102,7 +103,8 @@ In every case:
   - It passes on no client headers or cookies, and removes provider URLs and
     the key from responses and logs.
   - It answers only the hosts the app is served at: loopback, the Vercel
-    deployment's own hosts, and `KMPROOF_ALLOWED_HOSTS`.
+    deployment's own hosts (such as `kmproof.vercel.app`), and
+    `KMPROOF_ALLOWED_HOSTS`.
   - It refuses browser requests from another site (`Sec-Fetch-Site`), and any
     POST whose `Origin` is not the app's.
   - It allows at most 600 reads and 10 submits per minute per client IP. The

@@ -61,8 +61,14 @@ export const en = {
       "The wallet is on mainnet. Switch it to the Preprod testnet and connect again.",
     accountChanged: "The wallet's account changed. Data reloaded for the new account.",
     declined: "The wallet did not grant access.",
-    oneAccountPerSite:
-      "Lace authorizes one account per site. To act in another role, open the app at the other address (http://localhost:3000 or http://127.0.0.1:3000), or revoke this site in Lace → Settings → Authorized DApps and connect again.",
+    // Lace authorizes one account per site; the way around it depends on
+    // where the app is served (lib/site.ts).
+    oneAccountPerSite: {
+      local:
+        "Lace authorizes one account per site. To act in another role, open the app at the other address (http://localhost:3000 or http://127.0.0.1:3000), or revoke this site in Lace → Settings → Authorized DApps and connect again.",
+      hosted:
+        "Lace authorizes one account per site. To act in another role, revoke this site in Lace → Settings → Authorized DApps and connect again with the other account, or open the app in another browser profile with its own Lace.",
+    },
     you: "you",
   },
 

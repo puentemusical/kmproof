@@ -1,5 +1,7 @@
 # KmProof
 
+**Live demo: https://kmproof.vercel.app** (Cardano preprod, Lace wallet, test ADA from the preprod faucet)
+
 **Verifiable mileage reimbursements for field staff, on Cardano.** A funder
 locks a period allowance for a worker. Each trip is paid only when the verifier
 at the destination confirms the visit on site. This reduces reimbursement fraud
@@ -108,6 +110,27 @@ address above.
 
 ## Running it
 
+### Try the live demo with Lace
+
+1. In [Lace](https://www.lace.io), switch the network to **Preprod**. Get test
+   ADA for one account from the
+   [preprod faucet](https://docs.cardano.org/cardano-testnets/tools/faucet).
+   Send a few tADA to two more accounts: every account that signs needs a UTxO
+   of at least 2 tADA for collateral, and the worker also needs about 1.5 tADA
+   for the visit's deposit.
+2. Open <https://kmproof.vercel.app> and connect the first account. As
+   **funder**, assign an allowance: paste the second account's address as the
+   worker, and the third account's address as a destination's verifier.
+3. Connect as the **worker** and register a visit. Then connect as the
+   **verifier** and approve or reject it. Lace shows a site one account only:
+   to switch, revoke the site in Lace → Settings → Authorized DApps and
+   connect again, or use another browser profile.
+4. Each action shows its amounts and fee before you sign, and then its
+   transaction on Cardanoscan. After the deadline, the funder can reclaim
+   what is left.
+
+### Run it locally
+
 **Requirements:**
 - Node.js 22 or later.
 - [`just`](https://just.systems).
@@ -150,10 +173,11 @@ git-ignored `.env.local` files, never in the committed root `.env`.
 **Lace.** Switch Lace to **Preprod**. For a demo with one seed, use accounts 0,
 1 and 2 as funder, worker and verifier. **Lace authorizes one account per
 site**, so switching accounts in Lace does not change the account that a
-connected site sees. To act in a second role, open the app at its other
-address: `http://localhost:3000` and `http://127.0.0.1:3000` are different
-sites to Lace. Or revoke the site in Lace → Settings → Authorized DApps and
-connect again.
+connected site sees. To act in a second role locally, open the app at its
+other address: `http://localhost:3000` and `http://127.0.0.1:3000` are
+different sites to Lace. On the deployed site, revoke it in Lace → Settings →
+Authorized DApps and connect again, or use another browser profile. The app
+shows the advice that fits where it is served.
 
 In the app, every action is shown for review (amounts and fee) before the
 wallet signs it. After signing, the app shows the transaction hash with its
@@ -195,7 +219,7 @@ The one exception is the frontend: it imports `KmProofContract` from
 | off-chain | 33 unit tests: 27 for the contract and datums, 6 for Settings |
 | off-chain on devnet | 5 integration tests: approve cycle, two visits, reject cycle, paused, reclaim after deadline. They run with `just test`. |
 | devnet | 1 smoke test: the chain is advancing, the faucet works, the blueprint loads |
-| frontend | 44 unit tests in 8 files: proxy allowlist and rate limit, roles, formatting, collateral, errors, transaction review, keys |
+| frontend | 46 unit tests in 9 files: proxy allowlist and rate limit, roles, formatting, collateral, errors, transaction review, keys, local or deployed site |
 
 ## Origin
 
